@@ -51,8 +51,10 @@ globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); 
 const jwt = (await import('../../../backend/node_modules/jsonwebtoken/index.js')).default;
 const { authenticateToken } = await import('../../../backend/src/middleware/authMiddleware.js');
 const { resolveProcedureRequest } = await import('../../../backend/src/auth/procedureMode.js');
+const { issueAppSession } = await import('../../../backend/src/auth/session.js');
 
 const now = () => Date.now();
+const ranOut = () => new Date(now() - 1000).toISOString(); // procedure mode just ended
 function session({ lastActivityMinutesAgo = 1, procedureUntil = null, signedInHoursAgo = 0 } = {}) {
     const jti = crypto.randomUUID();
     const iat = Math.floor((now() - signedInHoursAgo * 3600 * 1000) / 1000);
@@ -66,6 +68,10 @@ function session({ lastActivityMinutesAgo = 1, procedureUntil = null, signedInHo
     });
     return { jti, token };
 }
+/** Audit events written so far, as { event, detail }. */
+const auditEvents = () => writes
+    .filter((w) => /INSERT INTO auth_audit_events/.test(w.sql))
+    .map((w) => ({ event: w.args[0], detail: w.args[3] }));
 function run(token, path = '/api/cases') {
     const req = { headers: { authorization: `Bearer ${token}` }, cookies: {}, originalUrl: path, method: 'GET' };
     return new Promise((resolve) => authenticateToken(req, {}, (err) => resolve({ err, req })));
@@ -106,12 +112,26 @@ test('procedure mode: no idle timeout and no 12 h limit while it lasts', async (
     assert.equal(req.user.procedureUntil, until);
 });
 
-test('when procedure mode runs out the session ends (the workstation is not left signed in)', async () => {
-    const { token, jti } = session({ procedureUntil: new Date(now() - 1000).toISOString() });
+test('when procedure mode runs out the session ends, even with recent use (the workstation is not left signed in)', async () => {
+    const { token, jti } = session({ lastActivityMinutesAgo: 1, procedureUntil: ranOut() });
     const { err } = await run(token);
     assert.equal(err?.code, 'PROCEDURE_MODE_ENDED');
     assert.equal(rows.has(jti), false);
     assert.deepEqual(endedKcSessions, [`kc-${jti}`]);
+    assert.deepEqual(auditEvents(), [{ event: 'procedure_mode_end', detail: 'ran_out' }]);
+});
+
+test('the session token lasts 12 h, or until procedure mode ends if later', () => {
+    const lifetimeHours = (options) => {
+        const res = { cookie() {} };
+        const { sessionPayload } = issueAppSession({}, res, { id: 'u1', username: 'u', role: 'user' }, options);
+        return (sessionPayload.exp * 1000 - now()) / 3600e3;
+    };
+    const inHours = (h) => new Date(now() + h * 3600e3).toISOString();
+    assert.ok(Math.abs(lifetimeHours({}) - 12) < 0.01, 'normal session');
+    // Ending a short procedure mode early must not sign out at its original end time.
+    assert.ok(Math.abs(lifetimeHours({ procedureUntil: inHours(1) }) - 12) < 0.01, 'short procedure mode');
+    assert.ok(Math.abs(lifetimeHours({ procedureUntil: inHours(20) }) - 20) < 0.01, 'procedure mode past 12 h');
 });
 
 test('procedure mode requires the acknowledgment and is capped at the site maximum (24 h hard cap)', () => {

@@ -6,6 +6,7 @@
 
 import nodemailer from 'nodemailer';
 import config from '../config/index.js';
+import { escapeHtml, escapeAttr } from '../utils/html.js';
 
 let transporter = null;
 
@@ -147,14 +148,3 @@ export async function sendAccessApprovedEmail({ to, firstName, signInUrl } = {})
     return sendMail({ to, subject, text: lines.join('\n'), html });
 }
 
-function escapeHtml(value) {
-    return String(value || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-}
-
-function escapeAttr(value) {
-    return escapeHtml(value).replace(/'/g, '&#39;');
-}

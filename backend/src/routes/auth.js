@@ -16,6 +16,7 @@ import { requireAllowedWebOrigin } from '../auth/originCheck.js';
 import { recordAuthEvent } from '../auth/auditLog.js';
 import config from '../config/index.js';
 import { msg } from '../i18n/index.js';
+import { escapeHtml, escapeAttr } from '../utils/html.js';
 import express from 'express';
 import multer from 'multer';
 import {
@@ -39,15 +40,18 @@ import jwtLib from 'jsonwebtoken';
 function sendPopupResult(res, { ok, code = null }) {
     const origin = (() => { try { return new URL(config.publicAppUrl).origin; } catch { return '*'; } })();
     const message = JSON.stringify({ type: 'slicerhub:signed-in', ok, code });
-    const text = ok ? 'You are signed in. You can close this window.' : 'Sign-in did not complete. You can close this window and try again.';
+    const key = ok ? 'auth.popup_signed_in' : 'auth.popup_failed';
+    // If the page is still there after window.close() (iOS Safari keeps the tab open),
+    // the status switches to the "switch back to your SlicerHub tab" text.
     res.status(200).type('html').send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>SlicerHub sign-in</title>
+<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(msg('auth.popup_title'))}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="font-family:-apple-system,'Segoe UI',Roboto,sans-serif;padding:24px;color:#040316;background:#ecf4f9">
-<p>${text}</p>
+<p id="status" role="status" data-still-open="${escapeAttr(msg(`${key}_open`))}">${escapeHtml(msg(key))}</p>
 <script>
 try { if (window.opener) window.opener.postMessage(${message}, ${JSON.stringify(origin)}); } catch (e) {}
 window.close();
+setTimeout(function () { var s = document.getElementById('status'); s.textContent = s.dataset.stillOpen; }, 300);
 </script>
 </body></html>`);
 }

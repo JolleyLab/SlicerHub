@@ -23,6 +23,12 @@ export default {
         bannerTimed: 'Procedure mode: signed in until {time}',
         bannerOpen: 'Procedure mode: signed in until you end it (at most until {time})',
         end: 'End procedure mode',
+        bannerLabel: 'Procedure mode',
+        hideBanner: 'Hide',
+        // Screen readers: starts with the visible "Hide" (WCAG 2.5.3, label in name).
+        hideBannerLabel: 'Hide procedure mode banner',
+        tab: 'Procedure mode on',
+        endsIn: 'Procedure mode ends in {minutes} min',
     },
     common: {
         home: 'Home',

@@ -7,6 +7,7 @@ import { msg } from '../i18n/index.js';
 import { getCurrentAccount } from '../auth/accountRefresh.js';
 import { isAppUserGateReady } from '../services/appUserGate.js';
 import { endKeycloakSession } from '../services/keycloakAdmin.js';
+import { recordAuthEvent } from '../auth/auditLog.js';
 
 /**
  * What an account still waiting for approval may call: who am I (to show the
@@ -37,7 +38,7 @@ function scheduleLocalViewerCleanup(_userId, _reason) {
 
 const { secret: JWT_SECRET, expiresIn: JWT_EXPIRES_IN } = config.jwt;
 const SESSION_IDLE_MINUTES = config.security.sessionIdleMinutes;
-const SESSION_MAX_SECONDS = config.security.sessionMaxHours * 60 * 60;
+export const SESSION_MAX_SECONDS = config.security.sessionMaxHours * 60 * 60;
 
 /**
  * Generate JWT token for a user
@@ -59,7 +60,7 @@ export function generateToken(user, { expiresInSeconds = null, issuedAt = null }
     };
 
     const token = jwt.sign(payload, JWT_SECRET, {
-        // Normal sessions: SESSION_MAX_HOURS. Procedure mode: until the procedure ends.
+        // SESSION_MAX_HOURS, or until procedure mode ends if later (auth/session.js).
         expiresIn: expiresInSeconds || JWT_EXPIRES_IN,
         jwtid: generateJti()
     });
@@ -107,6 +108,10 @@ export async function authenticateToken(req, res, next) {
         const procedureUntilMs = session.procedure_until ? parseDbTime(session.procedure_until) : null;
         if (procedureUntilMs) {
             if (Date.now() >= procedureUntilMs) {
+                // Only the request that clears it records the end, so concurrent ones don't log it twice.
+                if (clearSessionProcedure(session.id)) {
+                    recordAuthEvent({ event: 'procedure_mode_end', userId: decoded.userId, detail: 'ran_out' });
+                }
                 endSession(decoded.jti);
                 throw new UnauthorizedError(msg('auth.procedure_mode_ended'), 'PROCEDURE_MODE_ENDED', 'auth.procedure_mode_ended');
             }
@@ -216,10 +221,13 @@ export function touchSessionActivity(sessionId) {
     db.prepare('UPDATE sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = ?').run(sessionId);
 }
 
-/** End procedure mode on a session: back to normal rules, idle window restarts now. */
+/**
+ * End procedure mode on a session: back to normal rules, idle window restarts now.
+ * @returns {boolean} whether procedure mode was on (false: another request already ended it)
+ */
 export function clearSessionProcedure(sessionId) {
-    db.prepare('UPDATE sessions SET procedure_until = NULL, procedure_open_ended = 0, last_activity = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(sessionId);
+    return db.prepare('UPDATE sessions SET procedure_until = NULL, procedure_open_ended = 0, last_activity = CURRENT_TIMESTAMP WHERE id = ? AND procedure_until IS NOT NULL')
+        .run(sessionId).changes > 0;
 }
 
 /**

@@ -201,10 +201,11 @@ The 7-day token and "quiet renewal" go away: nobody stays signed in long enough 
 | Length | Default 8 h (site-configurable), or another number of hours up to the maximum, or "until I end it" |
 | Hard limit | 24 h, a constant in code. Sites can configure lower. |
 | While active | No idle timeout and no 12 h limit. The account re-check and back-channel logout still apply. Network drops don't end it, because the server doesn't rely on heartbeats. |
-| Visible | Persistent banner: "Procedure mode — ends at 18:30 · End procedure mode" |
-| Ended by the user | Back to normal session rules. They stay signed in if within 12 h of their last password entry, otherwise the popup asks for it. |
-| Time runs out | Signed out of the app and Keycloak, so the workstation isn't left signed in |
-| Audit | `procedure_mode_start` / `procedure_mode_end` events (user id + time only) |
+| Visible | Banner: "Procedure mode — ends at 18:30 · End procedure mode". After 10 s (or, if keyboard focus is in it then, 3 s after focus leaves) it collapses to a small tab at the top edge ("Procedure mode on"), which opens it again. With 10 min left the tab and banner turn gold and count down; with 5 min left, red. |
+| Ended by the user | Back to normal session rules, with the idle window starting now. They stay signed in if within 12 h of their last password entry, otherwise the popup asks for it. |
+| Time runs out | Signed out of the app and Keycloak, so the workstation isn't left signed in. The gold and red warnings give 10 and 5 minutes' notice. Possible later: offer to extend, with a password, once the warnings start. |
+| Session token | Lives 12 h, or until the procedure end if later, so ending procedure mode early doesn't cut the session short. |
+| Audit | `procedure_mode_start` / `procedure_mode_end` events (user id + time only); `procedure_mode_end` says `ended_by_user` or `ran_out` |
 
 Starting procedure mode asks Keycloak for a fresh sign-in (`max_age=0`, password in the popup). That proves the person starting it is the account holder, and the session's lifetime begins from that moment.
 
