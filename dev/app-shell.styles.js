@@ -6,49 +6,6 @@ export const appShellStyles = css`
         padding: 0;
     }
 
-    /* TODO: legacy header — not using CSS variables, predates the theming system */
-    .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 10px 16px;
-        background: #f5f5f5;
-        border-bottom: 1px solid #ddd;
-        margin: 0 0 16px 0;
-    }
-
-    .user-info {
-        display: flex;
-        align-items: center;
-        gap: 15px;
-    }
-
-    .user-name {
-        font-weight: 500;
-        color: #333;
-    }
-
-    .logout-btn {
-        padding: 8px 16px;
-        background: #f44336;
-        color: white;
-        border: none;
-        border-radius: var(--radius-sm);
-        cursor: pointer;
-        font-size: 14px;
-    }
-
-    .logout-btn:hover {
-        background: #d32f2f;
-    }
-
-    iframe {
-        width: 100%;
-        height: calc(100vh - 200px);
-        border: 1px solid #ccc;
-        margin-top: 10px;
-    }
-
     .auth-container {
         min-height: 100vh;
         display: flex;
@@ -61,66 +18,6 @@ export const appShellStyles = css`
         font-family: var(--font-family-base, Inter, system-ui, sans-serif);
     }
 
-    .logout-billing-dialog {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        min-width: min(420px, 85vw);
-        max-width: 520px;
-    }
-
-    .logout-billing-dialog p {
-        margin: 0;
-        line-height: 1.45;
-        color: var(--color-text-primary, #333);
-    }
-
-    .logout-billing-auto-hint {
-        font-size: 13px;
-        color: var(--color-text-secondary, #666);
-    }
-
-    .logout-billing-sessions {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-height: 240px;
-        overflow: auto;
-    }
-
-    .logout-billing-session {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 10px 12px;
-        border: 1px solid var(--color-border, #ddd);
-        border-radius: var(--radius-md);
-        background: var(--color-panel, var(--color-surface, var(--color-background, #fafafa)));
-    }
-
-    .logout-billing-session-name {
-        font-weight: 600;
-        color: var(--color-text-primary, #222);
-    }
-
-    .logout-billing-session-meta {
-        font-size: 12px;
-        color: var(--color-text-secondary, #666);
-    }
-
-    .logout-billing-actions {
-        display: flex;
-        justify-content: flex-end;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 8px;
-    }
-
-    /* Procedure mode: always visible while on (text 9.4:1 light / 9.8:1 dark on primary). */
     .procedure-banner {
         position: sticky;
         top: 0;

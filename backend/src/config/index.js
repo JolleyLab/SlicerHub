@@ -156,11 +156,6 @@ const config = {
         adminPassword: (process.env.KEYCLOAK_ADMIN_PASSWORD || '').trim()
     },
 
-    myFiles: {
-        // Set ENABLE_MY_FILES=true to show "My Files" in the sidebar nav (hidden by default).
-        enabled: process.env.ENABLE_MY_FILES === 'true'
-    },
-
     /**
      * Public app origin for invite redeem links (browser URL, not API).
      * Dev default matches CORS / nginx front door.
