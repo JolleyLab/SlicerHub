@@ -30,7 +30,6 @@ export default {
         origin_not_allowed: 'Request origin is not allowed',
         authentication_required: 'Authentication required',
         invalid_credentials: 'Invalid credentials',
-        invalid_email: 'Invalid email format',
         password_min_length: 'Password must be at least {min} characters long',
         password_min_length_short: 'Password must be at least {min} characters',
         first_name_required: 'First name is required',
@@ -46,14 +45,8 @@ export default {
     },
     user: {
         not_found: 'User not found',
-        not_found_by_email: 'No matching user found',
         not_found_for_email: 'No user for {email}',
-        invalid_id: 'Invalid user id',
-        cannot_delete_self: 'Cannot delete the authenticated user',
-        cannot_delete_admin: 'Cannot delete admin users via load-test cleanup',
-        loadtest_delete_only: 'Only {suffix} load-test accounts can be deleted via this endpoint',
         username_or_email_exists: 'Username or email already exists',
-        email_required: 'Email is required'
     },
     directus: {
         not_configured: 'Directus is not configured',
@@ -136,63 +129,8 @@ export default {
         file_server_unreachable: "Couldn't reach the file server. Please try again."
     },
 
-    project: {
-        name_required: 'Project name is required',
-        name_too_long: 'Project name must be 250 characters or less',
-        invalid_project_or_file_id: 'Invalid project or file id',
-        collaborators_must_be_array: 'Collaborators must be an array',
-        collaborator_invalid_user_id: 'Each collaborator must include a valid userId',
-        collaborator_invalid_role: 'Each collaborator must include a valid role',
-        collaborator_user_not_found: 'Collaborator user {userId} does not exist',
-        invalid_id: 'Invalid project id',
-        not_found_or_inaccessible: 'Project not found or inaccessible',
-        admin_only_update_collaborators: 'Only project admins can update collaborators',
-        min_one_collaborator: 'Project must include at least one collaborator',
-        min_one_admin: 'Project must include at least one admin',
-        collaborator_edit_file_title: 'Only project admins or collaborators can edit file titles',
-        file_not_in_project: 'File not found in this project',
-        not_found: 'Project not found'
-    },
     file: {
-        no_upload: 'No file uploaded',
-        not_found: 'File not found',
-        access_forbidden: 'You do not have permission to access this file',
-        not_in_storage: 'File not found in storage',
-        delete_forbidden: 'You do not have permission to delete this file',
-        share_forbidden: 'You do not have permission to share this file',
-        read_failed: 'Failed to read file',
-        id_required: 'fileId is required',
-        not_found_or_inaccessible: 'File not found or inaccessible',
-        project_upload_forbidden: 'Only admins and collaborators can add files to this project',
-        buffer_empty: 'File buffer is empty',
-        not_on_server: 'File not found on server',
-        cache_not_on_server: 'Cached file not found on server',
-        staged_key_required: 'stagedKey is required'
-    },
-    share: {
-        create_rate_limit: 'Too many share-link creation requests. Please wait and try again.',
-        launch_ip_rate_limit: 'Too many shared-link launch attempts from this IP. Please try again shortly.',
-        launch_token_rate_limit: 'This shared link is being opened too frequently. Please wait and try again.',
-        replay_rate_limit: 'Too many view-state replay requests for this link. Please wait and try again.',
-        invalid_or_expired: 'Share link is invalid or expired',
-        sign_in_required: 'This shared file requires sign in',
-        not_permitted: 'You are not permitted to open this shared file',
-        expires_invalid: 'expiresInHours must be between 1 and 720',
-        simplified_viewer_mrb_only: 'Simplified Viewer share links are only supported for MRB files',
-        view_state_required: 'viewState is required when shareMode is current_view',
-        token_required: 'Share token is required',
-        file_gone: 'Shared file no longer exists',
-        file_not_in_storage: 'Shared file not found in storage',
-        simplified_viewer_start_failed: 'Unable to start Simplified Viewer for this share link',
-        not_simplified_viewer: 'This share link does not use Simplified Viewer'
-    },
-    session: {
-        token_required: 'sessionToken is required',
-        not_found: 'No active session found',
-        overwrite_file_id_required: 'fileId is required for overwrite saves',
-        overwrite_target_not_found: 'Target file for overwrite not found',
-        saved_scene_not_found: 'Saved scene file was not found',
-        saved_scene_empty: 'Saved scene file is empty'
+        missing_on_server: "This file is missing from the server, so it can't be opened."
     },
     viewer: {
         start_failed: "Couldn't start the viewer. Please try again in a moment.",
@@ -200,32 +138,6 @@ export default {
         session_token_missing: 'Viewer session is missing. Open the file again.',
         session_ended: 'The viewer session ended. Open the file again to continue.',
         case_access_lost: 'You no longer have access to this case, so the viewer was closed.'
-    },
-    gpu: {
-        vast_billing_required_full_slicer: 'Start GPU billing before opening Full Slicer on Vast',
-        full_slicer_unavailable: 'Full Slicer is only available on Local GPU, or Vast with VAST_GPU_MODE=full-slicer',
-        admin_only_settings: 'Only project admins can manage GPU settings',
-        billing_start_forbidden: 'Only project admins or collaborators can start billing when remote credentials are configured',
-        billing_stop_forbidden: 'Only the billing owner or a project admin can stop billing',
-        configure_provider_failed: 'Unable to configure GPU provider',
-        set_default_provider_failed: 'Unable to set default GPU provider',
-        update_local_viewer_failed: 'Unable to update local viewer option',
-        switch_provider_failed: 'Unable to switch GPU provider',
-        no_billing_to_transfer: 'No active remote GPU billing to transfer',
-        full_slicer_local_only: 'Full Slicer viewer is only available when Local GPU is active',
-        full_slicer_prepare_local_only: 'Full Slicer prepare is only available when Local GPU is active',
-        no_active_billing: 'No active remote GPU billing for this project',
-        billing_stop_impact: 'Stopping billing will disconnect other active users. Transfer ownership or confirm stop.',
-        vast_use_full_slicer_not_trame: 'This project uses Vast Full Slicer. Open the file with the Full Slicer viewer (not Trame).',
-        billing_stopping: 'GPU billing is stopping — try again shortly',
-        billing_operation_in_progress: 'GPU billing operation already in progress for this project',
-        already_provisioning: 'GPU is already provisioning',
-    },
-    slicer_gui: {
-        session_not_found: 'Full Slicer session not found or expired',
-        local_start_failed: 'Unable to start local Full Slicer session. Is the slicer-gui image built?',
-        local_reconnect_failed: 'Unable to reconnect local Full Slicer session. Is the slicer-gui image built?',
-        local_prepare_failed: 'Unable to prepare local Full Slicer session. Is the slicer-gui image built?'
     },
     admin: {
         provision_rate_limit: 'Too many provision requests. Please wait and try again.',

@@ -1,5 +1,5 @@
 /**
- * Per-account UI / Local viewer preferences (JSON on users.preferences_json).
+ * Per-account UI / Local viewer preferences (stored in Payload user-preferences).
  */
 
 import {
@@ -48,18 +48,6 @@ export function normalizeUserPreferences(input = {}) {
         shareNameInGroups: input?.shareNameInGroups === true,
         activityFilters: normalizeActivityFilters(input?.activityFilters),
     };
-}
-
-export function parseUserPreferencesJson(raw) {
-    if (!raw) {
-        return { ...DEFAULT_USER_PREFERENCES };
-    }
-    try {
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        return normalizeUserPreferences(parsed || {});
-    } catch {
-        return { ...DEFAULT_USER_PREFERENCES };
-    }
 }
 
 export function mergeUserPreferences(existing = {}, patch = {}) {

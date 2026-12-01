@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -80,18 +79,6 @@ const config = {
     // Database
     database: {
         path: DB_PATH
-    },
-
-    // Docker
-    docker: {
-        socketPath: os.platform() === 'win32'
-            ? '//./pipe/docker_engine'
-            : '/var/run/docker.sock'
-    },
-
-    // Trame viewer routing
-    trame: {
-        viewerPublicBaseUrl: (process.env.TRAME_VIEWER_PUBLIC_BASE_URL || '').trim()
     },
 
     // Object storage (S3-API compatible; not used until STORAGE_BACKEND=object is implemented)
@@ -290,11 +277,8 @@ if (config.isProduction) {
     if (isWeakJwtSecret(config.jwt.secret)) {
         throw new Error('FATAL: Set a strong random JWT_SECRET in production (see .env.example)');
     }
-    if (!process.env.GPU_CREDENTIALS_KEY?.trim()) {
-        throw new Error('FATAL: GPU_CREDENTIALS_KEY must be set in production');
-    }
-    if (!process.env.TRAME_SYNC_TOKEN?.trim() || process.env.TRAME_SYNC_TOKEN === 'test-sync-token-local') {
-        throw new Error('FATAL: Set a strong TRAME_SYNC_TOKEN in production (not the compose default)');
+    if (!process.env.AUTH_TOKEN_KEY?.trim()) {
+        throw new Error('FATAL: AUTH_TOKEN_KEY must be set in production (bootstrap generates it)');
     }
     if (config.auth.provider === 'keycloak' && (!config.keycloak.url || !config.keycloak.clientSecret)) {
         throw new Error('FATAL: AUTH_PROVIDER=keycloak requires KEYCLOAK_URL and KEYCLOAK_CLIENT_SECRET');

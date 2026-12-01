@@ -470,7 +470,7 @@ export default function authRoutes(app) {
         if (req.body?.shareNameInGroups !== undefined) patch.shareNameInGroups = req.body.shareNameInGroups === true;
         if (req.body?.activityFilters !== undefined) patch.activityFilters = req.body.activityFilters;
 
-        const { viewerModeChanged } = await import('../gpu/userPreferences.js');
+        const { viewerModeChanged } = await import('../services/userPreferences.js');
         const before = await getPreferencesByKcSub(kcSub);
         const preferences = await updatePreferencesByKcSub(kcSub, patch);
         if (viewerModeChanged(before, preferences)) {
@@ -526,10 +526,10 @@ export default function authRoutes(app) {
     app.post('/api/auth/logout-all', requireAllowedWebOrigin, authenticateToken, asyncHandler(async (req, res) => {
         await logoutAllSessions(req.user, res);
         try {
-            const { cleanupLocalViewerSessionsForUser } = await import('../sessions/cleanup.js');
-            await cleanupLocalViewerSessionsForUser(req.user.id);
+            const { stopSlicerGuiSession } = await import('../slicerGui/sessionManager.js');
+            await stopSlicerGuiSession({ userId: String(req.user.id) });
         } catch (err) {
-            console.warn('Local viewer cleanup during logout-all:', err.message);
+            console.warn('Full Slicer cleanup during logout-all:', err.message);
         }
         recordAuthEvent({
             event: 'logout_all',

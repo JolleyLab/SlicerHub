@@ -16,17 +16,3 @@ export function normalizeLocalSlicerViewerOptions(input = {}) {
         useSimplifiedViewer
     };
 }
-
-export function readLocalSlicerViewerOptions(localPrefs = {}) {
-    return normalizeLocalSlicerViewerOptions(localPrefs);
-}
-
-export function mergeLocalSlicerViewerOptions(existingLocalPrefs = {}, patch = {}) {
-    return {
-        ...existingLocalPrefs,
-        ...normalizeLocalSlicerViewerOptions({
-            ...existingLocalPrefs,
-            ...patch
-        })
-    };
-}

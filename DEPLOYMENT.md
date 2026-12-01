@@ -172,15 +172,17 @@ If nothing arrives, check `docker compose logs keycloak` and `docker compose log
 
 ```bash
 git pull
-docker compose build                              # only if Dockerfiles or dependencies changed
-node scripts/setup-keycloak.mjs --settings-only   # apply realm changes; keeps the client secret
-node scripts/setup-payload.mjs                    # create or update Payload tables, and seed built-in data
-docker compose up -d
-docker compose up -d --force-recreate backend     # the backend runs the mounted source; restart it to pick up changes
-docker exec nginx nginx -s reload                 # pick up nginx config changes
+node scripts/bootstrap.mjs
 ```
 
-> **Always run `setup-payload.mjs` after an update.** The backend runs with `NODE_ENV=production`, and in that mode Payload never creates or changes its tables. This script is what applies schema changes. It also seeds data the app needs, such as the built-in SlicerHeart workflows (and, once, sets up cases from before workflows existed with SlicerHeart, so they open as they did). It only adds what's missing, so it does nothing if everything is already up to date.
+On an install that is already set up (`KEYCLOAK_CLIENT_SECRET` is in `.env`), bootstrap updates it without asking anything:
+
+- generates any secret a newer version needs (for example `AUTH_TOKEN_KEY`; the backend won't start in production without it);
+- removes containers of features that were taken out, then rebuilds changed images and starts the stack (`docker compose up -d --build --remove-orphans`). When a Dockerfile or `package-lock.json` changed, the rebuild can take several minutes;
+- reloads nginx;
+- applies Keycloak realm changes (settings only: the client secret and admin account are kept);
+- runs `setup-payload.mjs`, which creates or updates the Payload tables and seeds built-in data. The backend runs with `NODE_ENV=production`, and in that mode Payload never changes its own tables, so this step is what applies schema changes;
+- restarts the backend.
 
 If the Full Slicer image changed (`slicer-gui-gpu/`), also rebuild it:
 
@@ -189,8 +191,6 @@ docker compose --profile slicer-gui build slicer-gui
 ```
 
 Running sessions keep the old image until they're stopped.
-
-Running `node scripts/bootstrap.mjs` again also works. It covers all of the above, but asks for the admin details again.
 
 ## Migrating from the Directus version
 

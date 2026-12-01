@@ -1,23 +1,25 @@
 #!/usr/bin/env node
 /**
- * One-step setup for a fresh clone (also safe to re-run on a running stack).
+ * Setup for a fresh clone, and the update step after every `git pull`.
  *
  *   node scripts/bootstrap.mjs
  *
- * Requires Docker. Creates .env if there isn't one.
+ * Requires Docker. Creates .env if there isn't one. An install that already has
+ * KEYCLOAK_CLIENT_SECRET in .env is updated: no admin prompts, the client secret is kept,
+ * and the Keycloak and Payload admin accounts are left as they are.
  *
  * What it does:
  *   1. Generates any missing secrets into .env (lib/secrets.mjs) — DB passwords, the
  *      Keycloak admin password, PAYLOAD_SECRET, AUTH_TOKEN_KEY. Nothing runs on a default.
- *   2. docker compose up -d, then reloads nginx (picks up nginx/*.conf changes after a pull)
- *   3. node scripts/setup-keycloak.mjs  (realm + sign-in client — redirect sign-in only,
- *                                       password grant off — and writes KEYCLOAK_CLIENT_SECRET)
- *   4. node scripts/setup-payload.mjs   (waits for postgres, writes PAYLOAD_DATABASE_URI)
- *   5. Restarts the backend so it reads the new .env values. On its first start against
- *      a realm the backend grants app-user to existing accounts (the approval gate's
- *      one-off rollout step, recorded in a realm attribute).
+ *   2. Removes containers of retired features (RETIRED_CONTAINERS), then
+ *      docker compose up -d --build --remove-orphans, and reloads nginx.
+ *   3. node scripts/setup-keycloak.mjs  (realm + sign-in client; on an update, settings only)
+ *   4. node scripts/setup-payload.mjs   (Payload tables and built-in data)
+ *   5. Restarts the backend so it reads the new .env values and source. On its first start
+ *      against a realm the backend grants app-user to existing accounts (the approval
+ *      gate's one-off rollout step, recorded in a realm attribute).
  *
- * Afterwards, plain `docker compose` is all you need. Secrets: docs/secrets-management.md.
+ * The Full Slicer image is built separately (DEPLOYMENT.md). Secrets: docs/secrets-management.md.
  */
 
 import { spawnSync } from 'child_process';
@@ -30,6 +32,13 @@ import { ensureSecrets, secretsOnKnownDefaults } from './lib/secrets.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT      = path.resolve(__dirname, '..');
 const ENV_FILE  = path.join(ROOT, '.env');
+
+/**
+ * Name prefixes of containers left by removed features that compose doesn't manage (it
+ * removes its own with --remove-orphans). Trame per-user viewers were started by
+ * trame-service, removed in December 2026.
+ */
+const RETIRED_CONTAINERS = ['trame-'];
 
 // ---------------------------------------------------------------------------
 // Logging
@@ -162,17 +171,26 @@ function run(label, cmd, args = []) {
     }
 }
 
-function runScript(scriptPath) {
+function runScript(scriptPath, args = []) {
     // Invoke sub-script directly via the Node binary — spawnSync without shell
     // so a path with spaces (e.g. C:\Program Files\nodejs\node.exe) is not split.
-    console.log(`\n  $ node ${path.basename(scriptPath)}`);
-    const result = spawnSync(process.execPath, [scriptPath], {
+    console.log(`\n  $ node ${path.basename(scriptPath)} ${args.join(' ')}`);
+    const result = spawnSync(process.execPath, [scriptPath, ...args], {
         cwd: ROOT,
         stdio: 'inherit',
     });
     if (result.status !== 0) {
         throw new Error(`${path.basename(scriptPath)} failed (exit ${result.status})`);
     }
+}
+
+function removeRetiredContainers() {
+    step('Removing containers of retired features');
+    const ids = RETIRED_CONTAINERS.flatMap((prefix) => spawnSync('docker',
+        ['ps', '-aq', '--filter', `name=^${prefix}`], { encoding: 'utf8' }).stdout.split(/\s+/).filter(Boolean));
+    if (!ids.length) return skip('None found');
+    run('docker rm', 'docker', ['rm', '-f', ...ids]);
+    ok(`Removed ${ids.length} container(s)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -185,11 +203,15 @@ async function main() {
     console.log('└─────────────────────────────────────────────┘');
 
     preflight();
+    const isUpdate = Boolean(readEnvFile(ENV_FILE).KEYCLOAK_CLIENT_SECRET);
+    if (isUpdate) ok('Existing install: updating (no admin prompts)');
 
     setUpSecrets();
 
-    step('Starting services  (docker compose up -d)');
-    run('docker compose up', 'docker', ['compose', 'up', '-d']);
+    removeRetiredContainers();
+
+    step('Starting services  (docker compose up -d --build --remove-orphans)');
+    run('docker compose up', 'docker', ['compose', 'up', '-d', '--build', '--remove-orphans']);
     ok('Services started');
 
     // nginx reads its config from the mounted nginx/ folder; `up -d` doesn't restart an
@@ -198,10 +220,10 @@ async function main() {
     if (reload.status === 0) ok('nginx config reloaded');
     else warn('Could not reload nginx (is it running?) — run: docker exec nginx nginx -s reload');
 
-    await collectAdminCredentials();
+    if (!isUpdate) await collectAdminCredentials();
 
     step('Provisioning Keycloak');
-    runScript(path.join(__dirname, 'setup-keycloak.mjs'));
+    runScript(path.join(__dirname, 'setup-keycloak.mjs'), isUpdate ? ['--settings-only'] : []);
 
     step('Provisioning Payload DB');
     runScript(path.join(__dirname, 'setup-payload.mjs'));
@@ -226,8 +248,10 @@ async function main() {
         run('docker compose up payload-admin', 'docker', ['compose', 'up', '-d', 'payload-admin']);
         ok('payload-admin starting (Next.js dev — takes ~30s on first request)');
 
-        step('Provisioning Payload admin user');
-        runScript(path.join(__dirname, 'setup-payload-admin.mjs'));
+        if (!isUpdate) {
+            step('Provisioning Payload admin user');
+            runScript(path.join(__dirname, 'setup-payload-admin.mjs'));
+        }
     }
 
     console.log(`
