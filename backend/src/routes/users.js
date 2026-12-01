@@ -1,8 +1,6 @@
 import User from '../models/User.js';
-import {
-    authenticateToken,
-    deleteAllUserSessions
-} from '../middleware/authMiddleware.js';
+import { authenticateToken } from '../middleware/authMiddleware.js';
+import { deleteSessionsByUser } from '../auth/sessionStore.js';
 import { ValidationError, NotFoundError, ForbiddenError } from '../utils/errors.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { stopSlicerGuiSession } from '../slicerGui/sessionManager.js';
@@ -90,7 +88,7 @@ export default function userRoutes(app) {
         } catch (err) {
             console.warn(`Load-test cleanup: stop Full Slicer for user ${userId}:`, err.message);
         }
-        deleteAllUserSessions(userId);
+        await deleteSessionsByUser(userId);
         User.delete(userId);
 
         res.json({

@@ -17,6 +17,7 @@ export default {
     auth: {
         access_token_required: 'Access token required',
         session_invalid: 'Invalid or expired session',
+        session_store_unavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
         access_pending: 'Your account is waiting for approval',
         procedure_mode_ended: 'Procedure mode has ended and you have been signed out',
         procedure_mode_disabled: 'Procedure mode is turned off on this server',

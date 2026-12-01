@@ -17,7 +17,9 @@
 import config from '../config/index.js';
 import { keycloakProvider } from './providers/keycloak.js';
 import { destroyAppSession, clearAuthCookie } from './session.js';
-import { deleteAllUserSessions } from '../middleware/authMiddleware.js';
+import { deleteSessionsByUser } from './sessionStore.js';
+import { logoutKeycloakUser } from '../services/keycloakAdmin.js';
+import { forgetAccount } from './accountRefresh.js';
 
 const PROVIDERS = {
     keycloak: keycloakProvider
@@ -61,14 +63,25 @@ export function getPublicAuthConfig() {
 }
 
 /** End this browser's app session. */
-export function logoutCurrentSession(req, res) {
-    destroyAppSession(req, res);
+export async function logoutCurrentSession(req, res) {
     clearLegacyDeviceCookie(res);
+    await destroyAppSession(req, res);
 }
 
-/** End every app session of this user. */
-export function logoutAllSessions(userId, res) {
-    deleteAllUserSessions(userId);
+/**
+ * End every session of this user: Keycloak's notBefore (checked on every request) and the
+ * session rows. Either is enough; throws only if both fail.
+ */
+export async function logoutAllSessions(user, res) {
     clearAuthCookie(res);
     clearLegacyDeviceCookie(res);
+    const kcSub = user.keycloakSub;
+    const [keycloak, rows] = await Promise.allSettled([
+        kcSub ? logoutKeycloakUser(kcSub) : Promise.reject(new Error('no Keycloak account')),
+        deleteSessionsByUser(user.id),
+    ]);
+    if (kcSub) forgetAccount(kcSub); // re-check Keycloak on the next request
+    if (keycloak.status === 'rejected') console.warn('[auth] Sign-out everywhere: Keycloak logout failed:', keycloak.reason?.message);
+    if (rows.status === 'rejected') console.warn('[auth] Sign-out everywhere: could not delete session rows:', rows.reason?.message);
+    if (keycloak.status === 'rejected' && rows.status === 'rejected') throw rows.reason;
 }
