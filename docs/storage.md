@@ -40,11 +40,3 @@ OBJECT_STORAGE_FORCE_PATH_STYLE=true
 OBJECT_STORAGE_REGION=us-east-1 # some providers ignore this
 ```
 
-## GPU file sync
-
-| Storage | Sync path |
-|---------|-----------|
-| Local | Backend streams → `PUT /api/files/{userId}/{fileName}` on trame |
-| Object | Presigned HTTPS URL → `POST /api/files/pull` on trame (GPU fetches directly) |
-
-Both use the per-instance `syncToken` from billing provision. No SSH.

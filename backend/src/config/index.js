@@ -19,15 +19,15 @@ function isWeakJwtSecret(secret) {
 
 /**
  * JWT signing secret. Production requires a strong JWT_SECRET (checked below).
- * Elsewhere, an unset or well-known default secret is replaced by a random one kept
- * next to the database, so a dev/demo server never signs tokens with a public value.
+ * Elsewhere, an unset or well-known default secret is replaced by a random one kept in the
+ * backend's data folder, so a dev/demo server never signs tokens with a public value.
  */
-function resolveJwtSecret(dbPath) {
+function resolveJwtSecret(dataDir) {
     const fromEnv = (process.env.JWT_SECRET || '').trim();
     if (process.env.NODE_ENV === 'production' || !isWeakJwtSecret(fromEnv)) {
         return fromEnv;
     }
-    const secretFile = path.join(path.dirname(dbPath), '.jwt-secret');
+    const secretFile = path.join(dataDir, '.jwt-secret');
     try {
         const saved = fs.readFileSync(secretFile, 'utf8').trim();
         if (saved.length >= 64) return saved;
@@ -43,7 +43,8 @@ function resolveJwtSecret(dbPath) {
     return generated;
 }
 
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '../../data/users.db');
+/** The backend's data folder (/app/data in the container, a named volume). */
+const DATA_DIR = path.join(__dirname, '../../data');
 
 /** Private repo of prebuilt SlicerWeb sites, one branch per channel (deploy/stable, deploy/latest). */
 const DEFAULT_SLICERWEB_REPO_URL = 'https://github.com/JolleyLab/SlicerHeartWebViewer-app.git';
@@ -69,16 +70,11 @@ const config = {
 
     // JWT Authentication
     jwt: {
-        secret: resolveJwtSecret(DB_PATH),
+        secret: resolveJwtSecret(DATA_DIR),
         // Normal sessions last at most SESSION_MAX_HOURS from sign-in (procedure-mode
         // sessions get their own lifetime). JWT_EXPIRES_IN is no longer used.
         expiresIn: `${Math.max(1, parseInt(process.env.SESSION_MAX_HOURS || '12', 10) || 12)}h`,
         algorithm: 'HS256'
-    },
-
-    // Database
-    database: {
-        path: DB_PATH
     },
 
     // Object storage (S3-API compatible; not used until STORAGE_BACKEND=object is implemented)

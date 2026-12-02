@@ -371,7 +371,7 @@ Fields removed on the way (into `RETIRED_SCHEMA` first): `case_workflows.approve
 - ~~Workflow error messages with keys; the browser translates keyed API errors from its `api` catalog section (19 Nov).~~ Other API messages (auth, cases, …) move over key by key later; until then they show the server's English.
 - ~~Case Settings: load failures shown with "Try again" (19 Nov).~~
 - ~~Frozen constants for statuses, visibility, menu sections and keys (19 Nov).~~
-- Retire the `use_simplified_viewer` preference and its "Use simplified viewer" checkbox (cases ignore it since the Open ▾ menu rework; Projects, their GPU route, share links and the seat loader still read it), together with Projects' move off SQLite. Then `accountDefaultViewer()` returns a `VIEWER` directly and `viewerFromAccount()` goes.
+- Retire the `use_simplified_viewer` preference and its "Use simplified viewer" checkbox (cases ignore it since the Open ▾ menu rework). Unblocked: Projects, their GPU route and share links were removed with SQLite (December 2026). Then `accountDefaultViewer()` returns a `VIEWER` directly and `viewerFromAccount()` goes.
 - Once every installation has run `setup-payload.mjs` with workflows: delete `seedExistingCases` from `backend/src/setup/workflowSeed.js` and retire `cases.workflows_seeded` (via `RETIRED_SCHEMA`, and stop setting it in case creation). Creating the two built-in workflows stays, for new installations.
 - ~~Retire `case_workflows.source_updated_at`; `psql -1` and stop on failure for `RETIRED_SCHEMA` (19 Nov).~~
 

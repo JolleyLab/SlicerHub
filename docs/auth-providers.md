@@ -12,7 +12,7 @@ is still open (called out below).
 
 **Do not add new identity features in this repo** (password stores, MFA, reset, federation, user-directory replacement). Use Keycloak or a future OIDC provider. Glue allowed: provision users via Keycloak Admin API, session mapping, `providers/*` plug-ins backed by maintained libraries (e.g. `openid-client` for OIDC).
 
-**Stop investing in:** SQLite as a production password IdP; Directus password+OTP as the long-term SSO story. Local provider is a fallback, not the north star. Keycloak is.
+**Stop investing in:** Directus password+OTP as the long-term SSO story. Local provider is a fallback, not the north star. Keycloak is.
 
 **Org SSO:** later, via OIDC in the BFF (Entra/Okta). Keycloak can broker external OIDC providers if needed.
 
@@ -28,8 +28,8 @@ is still open (called out below).
    not to Directus or a future Entra client.
 4. **Local user rows remain product session identity** (roles, projects, viewer prefs).
    **North star:** every user is a Keycloak account, linked via `auth_identity_links`
-   (`provider=keycloak`). Cases are managed by Payload CMS and use the SQLite user id
-   as an owner bridge until full Keycloak/Payload user migration is complete.
+   (`provider=keycloak`). Cases are managed by Payload CMS; owners and members are
+   Keycloak subs.
 5. **IdP tokens are not part of the default session.** After mapping identity,
    provider access/refresh material is discarded unless explicitly enabled.
 
@@ -83,15 +83,13 @@ Production refuses to start with store-on and no `AUTH_TOKEN_KEY`. Encryption
 stays behind `tokenCrypto.encryptTokenPayload` / `decryptTokenPayload` so a
 later KMS envelope can replace the body without touching routes.
 
-New features (Payload Cases) do not require stored provider tokens — Payload uses
-the SQLite user id as a bridge and its own Postgres-backed auth.
+New features (Payload Cases) do not require stored provider tokens.
 
 ## Providers
 
 | `AUTH_PROVIDER` | Credential check | Map to local user | Status |
 |-----------------|------------------|-------------------|--------|
 | `keycloak` | Keycloak token introspection (BFF) | Link / shadow user by Keycloak sub | **Active — use this** |
-| `local` | SQLite password | Existing user | Fallback only |
 | `directus` | Directus `POST /auth/login` + `/users/me` | Link / shadow user by email + external id | **Retired — do not use for new deployments** |
 
 Service `DIRECTUS_TOKEN` is for legacy Directus operations only. New provisioning uses the Keycloak Admin API. New data goes into Payload CMS.
@@ -129,16 +127,15 @@ Public: `GET /api/auth/config` and `GET /api/features` → `auth` (provider flag
 |----------|-------------------|------|
 | ~~Final IdP~~ | **Resolved:** Keycloak (`AUTH_PROVIDER=keycloak`). Directus password provider is retired. | `providers/*` |
 | Cloud secrets (Key Vault / KMS) | Env-mounted keys; dual-key decrypt | `tokenCrypto` |
-| Multi-instance sessions | SQLite sessions (moving to Postgres next) | `sessions` table |
+| Multi-instance sessions | Payload `app-sessions` (Postgres); pending back-channel logouts are per process | `auth/sessionStore.js` |
 | Admin UI to link accounts under `strict` | Manual DB link row or brief `AUTH_LINK_POLICY=email` window | `auth_identity_links` |
-| Shared audit export / SIEM | SQLite table with prune | `auditLog.recordAuthEvent` |
-| Full user migration to Keycloak/Payload | SQLite user id used as owner bridge in Payload | `owner_id`, `uploaded_by` fields on Payload collections |
+| Shared audit export / SIEM | Payload `auth-audit-events` with prune | `auditLog.recordAuthEvent` |
 
 ## Enabling Keycloak login
 
 ```bash
 AUTH_PROVIDER=keycloak
-KEYCLOAK_URL=http://keycloak:8080          # internal (backend → keycloak over trame-net)
+KEYCLOAK_URL=http://keycloak:8080          # internal (backend → keycloak on the compose network)
 KEYCLOAK_REALM=slicer-web
 KEYCLOAK_CLIENT_ID=slicer-web-backend
 KEYCLOAK_CLIENT_SECRET=                    # written to .env by setup-keycloak.mjs
@@ -180,10 +177,7 @@ Keycloak owns the account lifecycle. Users are provisioned via the Keycloak Admi
 
 - `POST /api/auth/change-password` calls the Keycloak Admin REST API to set a new password.
   Admin password is prompted at call time and never persisted.
-- Cases are managed by Payload CMS (`/api/cases`). Ownership is tracked via the SQLite user
-  id (`owner_id`) as a bridge until full Keycloak/Payload user migration is complete.
-- Directus provisioning scripts (`migrate-local-users-to-directus.mjs`, etc.) are
-  superseded — use Keycloak Admin API for new deployments.
+- Cases are managed by Payload CMS (`/api/cases`); ownership is by Keycloak sub.
 
 ### Cases: Payload CMS (current)
 

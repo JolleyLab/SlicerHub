@@ -12,7 +12,8 @@
  *   1. Generates any missing secrets into .env (lib/secrets.mjs) — DB passwords, the
  *      Keycloak admin password, PAYLOAD_SECRET, AUTH_TOKEN_KEY. Nothing runs on a default.
  *   2. Removes containers of retired features (RETIRED_CONTAINERS), then
- *      docker compose up -d --build --remove-orphans, and reloads nginx.
+ *      docker compose up -d --build --remove-orphans, and reloads nginx. Deletes the data
+ *      of retired features (RETIRED_DATA) for good.
  *   3. node scripts/setup-keycloak.mjs  (realm + sign-in client; on an update, settings only)
  *   4. node scripts/setup-payload.mjs   (Payload tables and built-in data)
  *   5. Restarts the backend so it reads the new .env values and source. On its first start
@@ -39,6 +40,19 @@ const ENV_FILE  = path.join(ROOT, '.env');
  * trame-service, removed in December 2026.
  */
 const RETIRED_CONTAINERS = ['trame-'];
+
+/**
+ * Data of removed features, deleted on every run (a no-op once gone). The SQLite database
+ * and My Files / My Projects uploads went with the move to Payload (December 2026).
+ * `backend` paths are inside the backend container (its data volume and ./backend);
+ * `host` paths are relative to the repository.
+ */
+const RETIRED_DATA = {
+    // data-seed: the empty mount point the old users.db seed left in ./backend.
+    backend: ['/app/data/users.db', '/app/data/users.db.tmp', '/app/userFiles', '/app/data-seed'],
+    // users: per-user input folders from the early Trame prototype.
+    host: ['backend/data/users.db', 'backend/data/users'],
+};
 
 // ---------------------------------------------------------------------------
 // Logging
@@ -193,6 +207,31 @@ function removeRetiredContainers() {
     ok(`Removed ${ids.length} container(s)`);
 }
 
+function removeRetiredData() {
+    step('Removing data of retired features');
+    // Uploads were written by the container (root), so delete inside it. Prints only the
+    // listed paths that existed (not every file: there can be thousands of uploads).
+    const script = 'for p in "$@"; do [ -e "$p" ] && echo "$p"; done; rm -rf "$@"';
+    const inBackend = spawnSync('docker', ['compose', 'run', '--rm', '--no-deps', '-T', 'backend',
+        'sh', '-c', script, 'sh', ...RETIRED_DATA.backend], { cwd: ROOT, encoding: 'utf8' });
+    if (inBackend.status !== 0) {
+        warn(`Could not remove ${RETIRED_DATA.backend.join(', ')} from the backend: ${(inBackend.stderr || '').trim()}`);
+    }
+    const removed = (inBackend.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const rel of RETIRED_DATA.host) {
+        const target = path.join(ROOT, rel);
+        if (!fs.existsSync(target)) continue;
+        try {
+            fs.rmSync(target, { recursive: true, force: true });
+            ok(`Removed ${rel}`);
+        } catch (err) {
+            warn(`Could not remove ${rel}: ${err.message}`);
+        }
+    }
+    if (removed.length) removed.forEach((p) => ok(`Removed ${p} (backend)`));
+    else skip('Nothing left in the backend');
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -219,6 +258,8 @@ async function main() {
     const reload = spawnSync('docker', ['exec', 'nginx', 'nginx', '-s', 'reload'], { cwd: ROOT, stdio: 'pipe' });
     if (reload.status === 0) ok('nginx config reloaded');
     else warn('Could not reload nginx (is it running?) — run: docker exec nginx nginx -s reload');
+
+    removeRetiredData();
 
     if (!isUpdate) await collectAdminCredentials();
 

@@ -19,6 +19,6 @@ Some **runtime** dependencies use separate terms:
   and serves it unchanged to signed-in users (`backend/src/services/extensionIcons.js`), as Slicer's
   Extension Manager displays them.
 
-Open-source application libraries (e.g. trame-slicer, VTK) are governed by their
+Open-source application libraries (e.g. 3D Slicer, VTK) are governed by their
 own licenses on PyPI/GitHub; this folder currently documents **NVIDIA** only
 because of container redistribution questions.

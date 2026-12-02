@@ -1,6 +1,6 @@
 # NVIDIA runtime licensing notice
 
-This file is for **NVIDIA-owned** components used by the GPU viewer image. It does
+This file is for **NVIDIA-owned** components used by the Full Slicer image. It does
 not replace reading the official agreements. **Not legal advice.**
 
 ## Notice
@@ -9,26 +9,24 @@ not replace reading the official agreements. **Not legal advice.**
 > contained in this image remains subject to NVIDIA's Deep Learning Container
 > License and other applicable NVIDIA license terms.
 
-The same text is copied into GPU images at build time as
-`/usr/share/doc/slicer-web/NOTICE-NVIDIA` (see `trame-server/Dockerfile`).
+The Full Slicer image does not yet carry a copy of this notice (the removed Trame image
+did, at `/usr/share/doc/slicer-web/NOTICE-NVIDIA`).
 
 ## Where CUDA enters this project
 
-The GPU session image is built from:
+The Full Slicer base image is built from:
 
 | Item | Value |
 |------|--------|
-| Dockerfile | `trame-server/Dockerfile` |
-| Base image | `nvidia/cuda:12.2.0-runtime-ubuntu22.04` |
-| Built tag (default) | `slicer-web-trame:local` (`docker compose build trame-job`) |
+| Dockerfile | `slicer-gui-gpu/Dockerfile.base` |
+| Base image | `nvidia/cuda:12.2.2-cudnn8-devel-ubuntu22.04` |
+| Built tag (default) | `slicer-web-slicer-gui-base:local` (`docker compose --profile slicer-gui build slicer-gui-base`) |
 
-CUDA libraries are **not** installed via `apt` in that Dockerfile; they are
-inherited from the NVIDIA base image layers, plus packages such as
-`cuda-cudart-12-2`, `cuda-libraries-12-2`, `libcublas-12-2`, etc. (see
-`THIRD_PARTY_RUNTIME.md` for an inventory).
+CUDA (and cuDNN) libraries are inherited from the NVIDIA base image layers, not
+installed by that Dockerfile.
 
 The **host GPU driver** (`libcuda.so`) is expected on the machine running the
-container (e.g. Vast.ai, Docker with NVIDIA Container Toolkit), not inside this
+container (Docker with the NVIDIA Container Toolkit), not inside this
 image.
 
 ## Official license documents (canonical links)

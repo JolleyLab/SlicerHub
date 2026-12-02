@@ -59,7 +59,7 @@ Non-goals (for this piece)
 - Turning MFA on (configured, not required).
 - Changing case roles/permissions.
 - Hardening for long network outages in theatre (cursory tolerance only).
-- Trame / My Projects / My Files.
+- Trame / My Projects / My Files (removed since, with the SQLite database).
 
 ## What users see
 
@@ -341,7 +341,7 @@ Known gap (accepted as cursory): Full Slicer seats have their own lease/warm-idl
 
    *Done 2026-11-06 (applies in both login modes):*
    - **Idle:** the server no longer slides the idle window on every request. Only `POST /api/auth/activity` does, sent by the page at most once a minute while someone is actually using it.
-     - It counts keys, pointer, wheel and touch, in the page and in same-origin viewer frames (Slicer Web, Full Slicer's noVNC, Trame), including frames inside component shadow DOM.
+     - It counts keys, pointer, wheel and touch, in the page and in same-origin viewer frames (Slicer Web, Full Slicer's noVNC), including frames inside component shadow DOM.
      - The old client timer only saw the main page, so it signed people out while they worked in a viewer.
      - At 30 minutes the page is hidden behind the sign-in dialog, with an opaque backdrop, and the server session is ended.
    - **12 h limit:** `SESSION_MAX_HOURS` (token lifetime and an `iat` check, which also ends pre-existing 7-day tokens). A re-issued session (profile update) keeps its original sign-in time.
@@ -434,17 +434,13 @@ Testing:
   - phase 7: change password from Settings
   - phase 7: demo-site migration with `migrate-from-directus.mjs`
 
-## SQLite retirement (next)
+## SQLite retirement (done, December 2026)
 
-The SQLite database (`backend/data/users.db`) is to be deleted soon after this migration. Nothing new should go into it. This is what still depends on it (2026-11-06):
+The SQLite database (`backend/data/users.db`) and `sql.js` are gone:
 
-| What | Where | What to do |
-|---|---|---|
-| **App sessions**, including `kc_sid`, `id_token_enc`, `procedure_until`, `procedure_open_ended` (added by this work, migrations 032–034) | `middleware/authMiddleware.js`, `auth/session.js` | Move to Postgres (a Payload collection, or a plain table the backend owns). Sessions are read on every request, so keep the lookup by `token_jti` indexed. |
-| **Auth audit log** (event, user id, time; 30-day retention) | `auth/auditLog.js` | Since phase 7 it records only app events (procedure mode start/end, sign-out, password change); sign-ins are Keycloak's (decision 6). Move with sessions, or drop. |
-| **Notifications** | `services/notifications.js`, `routes/notifications.js` | **Moved to Payload `user-notifications` (2026-11-06).** The SQLite table only took integer user ids (FK to `users`), so every notification for Keycloak accounts was silently dropped. Retention: read ones 30 days, all 90 days. The old `user_notifications` table is unused and goes with the database. |
-| **Identity links / provider tokens** | `auth/identityStore.js` | **Link lookups removed (2026-11-06):** every route now uses the session's Keycloak sub; `getKeycloakSubForUser` is gone. Still left in `identityStore.js`: `clearProviderTokens*` (session-scoped tokens; moves with sessions) and the old Directus helpers used by `requireGroupCapability.js`. |
-| **Local `users` table** | `models/User.js`; used in `routes/auth.js` (`/refresh`, `/profile`, the preferences fallback) and `routes/users.js` | Replace with Keycloak profile + Payload `user-preferences`, which already hold this data. |
-| **My Files / My Projects** (files, projects, share links, project GPU) | `models/File.js`, `Project.js`, `ProjectGpu.js`, `ShareLink.js`, `routes/files.js`, `routes/projects.js`, `gpu/repairCredentials.js` | Remove with those deprecated features (or move them, if they're kept). |
-
-Order that avoids breakage: the identity-link lookups are done; next, after Phase 7, move sessions and the audit log, then delete `User` and the My Files/My Projects code, then `db/database.js`.
+- **App sessions** are in Payload `app-sessions` (`auth/sessionStore.js`), looked up by `token_jti` (unique index). Rules are unchanged; if Payload is unavailable, requests get a 503 and sign-out still clears the cookie. "Sign out everywhere" also ends the account's Keycloak sessions (`notBefore`), so it holds even when the rows can't be deleted.
+- **Auth audit log** is in Payload `auth-audit-events`, pruned by the data retention sweep (`AUTH_AUDIT_RETENTION_DAYS`, 30).
+- **Notifications** moved to Payload `user-notifications` (2026-11-06).
+- **Local `users` table** is gone: the profile comes from Keycloak, preferences from Payload `user-preferences`.
+- **My Files / My Projects** (files, projects, share links, remote GPU / vast.ai, Trame) were removed, not moved.
+- Existing installs: `scripts/bootstrap.mjs` deletes `users.db` and the old uploads (`RETIRED_DATA`); everyone signs in again once.

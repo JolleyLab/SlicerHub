@@ -1,6 +1,6 @@
 # Full Slicer GUI addons (extensions + scripted modules)
 
-**Audience:** operators setting up Full Slicer on a GPU host (laptop, on-prem, Vast, or Azure N-series).  
+**Audience:** operators setting up Full Slicer on a GPU host (laptop, on-prem, or Azure N-series).  
 **Related:** [slicer-gui-gpu/README.md](../slicer-gui-gpu/README.md), [cloud-hosting-plan.md](./cloud-hosting-plan.md) (app cloud vs GPU plane).
 
 ## Goal

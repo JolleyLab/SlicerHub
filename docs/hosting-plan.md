@@ -23,7 +23,7 @@ Single-page application built with web components, served from a dev server cont
 Runs in Docker and acts as a BFF (backend-for-frontend): the frontend only ever talks to this service, never to Payload or Keycloak directly. It owns:
 
 - **Authentication and sessions** — issues its own JWT session cookies after verifying credentials with Keycloak as the identity provider. Keycloak tokens are never exposed to the browser.
-- **GPU session lifecycle** — provisions and tears down non-native viewer containers (Trame, Full Slicer), manages session leases and heartbeats, and proxies GPU viewer WebSocket connections.
+- **GPU session lifecycle** — provisions and tears down non-native viewer containers (Full Slicer), manages session leases and heartbeats, and proxies GPU viewer WebSocket connections.
 - **File serving** — handles attachment downloads and content requests.
 - **Email dispatch** — sends transactional email (invitations, registration notices) via nodemailer/SMTP.
 - **Case and data API** — handles case management, collaborators, task groups, and registration requests, backed by Payload CMS via its Local API.

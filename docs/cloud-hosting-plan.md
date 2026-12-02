@@ -25,7 +25,7 @@ The application is a web-based platform for medical imaging review and collabora
 | File Storage | Case attachments, imaging data | High capacity, tiered by access frequency |
 | Secret Manager | Stores application secrets (`.env` on the server today → Azure Key Vault) | Always-on, low compute |
 
-**GPU viewers** (3D Slicer, Trame) are **not included** in the app hosting cost model below. Clients (or the org) provide GPU infrastructure. The session manager connects to that plane via configuration — no per-client app rewrite.
+**GPU viewers** (Full Slicer) are **not included** in the app hosting cost model below. Clients (or the org) provide GPU infrastructure. The session manager connects to that plane via configuration — no per-client app rewrite.
 
 **Full Slicer addons** (Sandbox, SlicerHeart, SimplifiedViewer, …) are updated with a **daily host sync** on the GPU machine — not by pushing a new container image to ACR each day. See [slicer-gui-addons.md](./slicer-gui-addons.md) for setup (local now, Hub base later, and Azure N-series shape).
 
@@ -39,7 +39,7 @@ Both options meet these requirements:
 - **HIPAA BAA** — both Azure and AWS offer Business Associate Agreements
 - **SSO** — the backend supports any OIDC-compliant identity provider (Okta, Entra, Ping, etc.). The client's existing SSO provider is used — no new identity vendor is introduced. This applies equally to both cloud options.
 - **No long-term rewrites** — the existing Docker containers run unchanged on either cloud
-- **Database** — Payload CMS (PostgreSQL) is already running in the stack and holds cases and attachments. The remaining SQLite tables (user accounts, sessions, GPU credentials) must be migrated to PostgreSQL before cloud deployment. This is the only remaining structural change; no business logic is affected.
+- **Database** — Payload CMS (PostgreSQL) is already running in the stack and holds cases and attachments. Since December 2026 it holds all app data, including sessions and the auth audit log; the SQLite database is gone.
 
 ---
 
@@ -325,7 +325,7 @@ Details, cron, webhooks, and env vars: **[slicer-gui-addons.md](./slicer-gui-add
 
 Outbound HTTPS from the GPU VM is required during sync (Extension Index + git). Seats that successfully mount the sync tree do not need to talk to the Extension Index at start.
 
-Vast.ai or on-prem NVIDIA boxes use the same sync scripts; only the VM/provider differs.
+Other cloud or on-prem NVIDIA boxes use the same sync scripts; only the VM/provider differs.
 
 ---
 

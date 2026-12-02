@@ -56,7 +56,7 @@ VNC authentication is **off by default** (`VNC_ALLOW_NO_PASSWORD=true`). Set `VN
 | Direct (localhost debug) | `http://127.0.0.1:6080/` |
 | VNC client | Not exposed on the host; use the browser URL above |
 
-Per-user My Projects sessions (local): the backend starts `slicer-gui-{userId}` and mounts
+Per-user Full Slicer seats (opened from a case): the backend starts `slicer-gui-{userId}` and mounts
 `data/slicer-gui/users/{userId}/` at `/home/slicer/data`. Staging writes `.open-request.json`
 there; `slicer_session.py` polls and loads the file (no process restart).
 

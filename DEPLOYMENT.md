@@ -16,7 +16,7 @@ The whole stack runs with Docker Compose:
 - **Keycloak** handles sign-in, sign-up and password reset. Its pages are served at `/sso/`.
 - **Payload CMS on Postgres** stores cases, files, groups and invites.
 - **backend** is the Node API.
-- **Trame / Full Slicer** containers are the viewers.
+- **Full Slicer** containers (one per user seat) and the in-browser SlicerWeb are the viewers.
 
 One script, `scripts/bootstrap.mjs`, sets all of this up and is safe to run again.
 
@@ -178,11 +178,13 @@ node scripts/bootstrap.mjs
 On an install that is already set up (`KEYCLOAK_CLIENT_SECRET` is in `.env`), bootstrap updates it without asking anything:
 
 - generates any secret a newer version needs (for example `AUTH_TOKEN_KEY`; the backend won't start in production without it);
-- removes containers of features that were taken out, then rebuilds changed images and starts the stack (`docker compose up -d --build --remove-orphans`). When a Dockerfile or `package-lock.json` changed, the rebuild can take several minutes;
+- removes containers and data of features that were taken out (see below), then rebuilds changed images and starts the stack (`docker compose up -d --build --remove-orphans`). When a Dockerfile or `package-lock.json` changed, the rebuild can take several minutes;
 - reloads nginx;
 - applies Keycloak realm changes (settings only: the client secret and admin account are kept);
 - runs `setup-payload.mjs`, which creates or updates the Payload tables and seeds built-in data. The backend runs with `NODE_ENV=production`, and in that mode Payload never changes its own tables, so this step is what applies schema changes;
 - restarts the backend.
+
+**Data that bootstrap deletes.** Removed features' data is deleted for good on the first update that removes them. Back it up first if you need it. Since December 2026 that is the old SQLite database (`users.db`, in the backend's data volume and `backend/data/`), My Files / My Projects uploads (`backend/userFiles/`) and early prototype uploads (`backend/data/users/`). The lists are `RETIRED_CONTAINERS` and `RETIRED_DATA` in `scripts/bootstrap.mjs`.
 
 If the Full Slicer image changed (`slicer-gui-gpu/`), also rebuild it:
 
@@ -191,6 +193,27 @@ docker compose --profile slicer-gui build slicer-gui
 ```
 
 Running sessions keep the old image until they're stopped.
+
+### Rolling back an update
+
+Before updating, note the version you're on (`git rev-parse HEAD`) and back up the Payload database:
+
+```bash
+docker compose exec -T payload-db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > payload-backup.sql
+```
+
+To go back, check out the old version and follow its own update steps. A version can only be undone cleanly if nothing it added to the database is left for the older one to trip over: Payload's schema sync stops (and the backend exits) when it finds tables it doesn't know. So remove what the newer version added first.
+
+**Rolling back past the SQLite removal (December 2026).** Drop the two tables it added, then run the older version's setup:
+
+```bash
+docker compose exec -T payload-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+  ALTER TABLE IF EXISTS payload_locked_documents_rels
+    DROP COLUMN IF EXISTS app_sessions_id, DROP COLUMN IF EXISTS auth_audit_events_id;
+  DROP TABLE IF EXISTS app_sessions, auth_audit_events CASCADE;"'
+```
+
+The older version starts with an empty SQLite database, so everyone signs in again. The data bootstrap deleted (see above) is gone unless you backed it up.
 
 ## Migrating from the Directus version
 
@@ -323,5 +346,4 @@ Once you're confident in the new version:
 - Secrets: [docs/secrets-management.md](docs/secrets-management.md)
 - Sign-in and sessions: [docs/redirect-login-and-sessions-design.md](docs/redirect-login-and-sessions-design.md)
 - Full Slicer add-ons: [docs/slicer-gui-addons.md](docs/slicer-gui-addons.md)
-- Vast.ai GPU sessions: [docs/gpu-providers.md](docs/gpu-providers.md)
 - Every setting: [.env.example](.env.example)

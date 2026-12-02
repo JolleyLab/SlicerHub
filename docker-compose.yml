@@ -17,7 +17,6 @@ services:
       # Named volume so npm deps persist and can be refreshed (anonymous volumes go stale after package.json changes)
       - backend-node-modules:/app/node_modules
       - slicer-backend-data:/app/data
-      - ./backend/data:/app/data-seed:ro
       - ./data/slicer-gui:/app/data/slicer-gui
       - ./data/slicer-addons:/app/data/slicer-addons
       # What Full Slicer seats load before the first add-ons sync (services/viewerCapabilities.js).
@@ -35,8 +34,6 @@ services:
     environment:
       # Taken from .env so NODE_ENV=production there turns on the production safety checks.
       - NODE_ENV=${NODE_ENV:-development}
-      - DB_PATH=/app/data/users.db
-      - DB_SAVE_DIRECT=true
       # No fallback: when unset outside production the backend generates a random
       # secret and keeps it in /app/data (see backend/src/config/index.js).
       - JWT_SECRET=${JWT_SECRET:-}

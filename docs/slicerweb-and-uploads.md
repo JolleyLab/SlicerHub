@@ -88,11 +88,6 @@ navigation and 200% zoom. Decisions worth keeping when this code changes:
   the theme's primary colour is too dark to use as text in dark mode.
 - Not covered: mobile layouts, real screen-reader testing, and the imported SlicerWeb application itself.
 
-## My Projects and the password bridge
-
-- My Projects is hidden behind `MY_PROJECTS_VISIBLE` in `dev/components/app-views.js` (code kept for now).
-- The SQLite→Directus password bridge (`AUTH_PASSWORD_BRIDGE`) has been removed; sign-in checks Directus only.
-
 ## Updating a running install
 
 - `git pull`, then `docker compose restart backend` for backend changes (the backend does not watch files).
