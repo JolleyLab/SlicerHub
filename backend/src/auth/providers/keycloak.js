@@ -14,7 +14,7 @@ const PROVIDER = 'keycloak';
  * Approval gate: an account may use SlicerHub only with app-user, or an admin role
  * (admins are approved by definition). Accounts without one — e.g. a first hospital
  * SSO sign-in, or self-registration — wait for a reviewer.
- * docs/redirect-login-and-sessions-design.md ("Approval gate").
+ * docs/auth.md ("Accounts").
  */
 export const APP_ACCESS_ROLES = Object.freeze(['app-user', 'app-org-admin', 'app-admin']);
 

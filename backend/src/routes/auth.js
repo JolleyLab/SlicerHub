@@ -172,7 +172,7 @@ export default function authRoutes(app) {
     );
 
     // ── Sign-in (Keycloak's sign-in page; the only way in) ──────────────────
-    // docs/redirect-login-and-sessions-design.md ("Login flow").
+    // docs/auth.md ("Sign-in and sign-out").
 
     const txCookieOptions = (maxAge) => ({
         httpOnly: true,

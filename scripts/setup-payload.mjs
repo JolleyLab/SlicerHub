@@ -132,8 +132,8 @@ async function ensurePayloadSecret(current) {
 // ---------------------------------------------------------------------------
 
 /**
- * Schema left by features that are gone (docs/redirect-login-and-sessions-design.md,
- * phase 7: the app's own password reset, registration completion and invite links), and data
+ * Schema left by features that are gone (the app's own password reset, registration completion
+ * and invite links, replaced by Keycloak's; see docs/auth.md), and data
  * the push couldn't add a new unique index over. IF EXISTS throughout, so this is a no-op on a
  * fresh database or a second run.
  */

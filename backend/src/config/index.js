@@ -103,7 +103,7 @@ const config = {
         /**
          * Absolute session lifetime from sign-in (re-enter the password after this).
          * 12 h / 30 min idle: OWASP Session Management, NIST SP 800-63B AAL2.
-         * docs/redirect-login-and-sessions-design.md ("Sessions").
+         * docs/auth.md ("Sessions").
          */
         sessionMaxHours: Math.max(1, parseInt(process.env.SESSION_MAX_HOURS || '12', 10) || 12),
     },

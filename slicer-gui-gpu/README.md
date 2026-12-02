@@ -1,103 +1,82 @@
-# Standalone 3D Slicer GUI (GPU + noVNC)
+# Full Slicer (3D Slicer desktop on a GPU, in the browser)
 
-Full desktop 3D Slicer in Docker with NVIDIA GPU acceleration and browser access via noVNC.
+Full desktop 3D Slicer in Docker with NVIDIA GPU acceleration, shown in the browser through noVNC. Each user opens their own seat from a case. Based on [lassoan/SlicerCloudContainers/slicer-gui-gpu](https://github.com/lassoan/SlicerCloudContainers/tree/main/slicer-gui-gpu).
 
-Based on [lassoan/SlicerCloudContainers/slicer-gui-gpu](https://github.com/lassoan/SlicerCloudContainers/tree/main/slicer-gui-gpu).
+**Requirements:** an NVIDIA GPU, the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), and about 15 GB of disk for the base image build. Licensing of the CUDA base image: [licenses/README.md](../licenses/README.md#nvidia-full-slicer-gpu-image).
 
-## Image layers (base + adapter)
+## Images and updates
 
-We split the image so we can stop owning the heavy desktop stack when upstream publishes to Hub/GHCR.
-
-| Image | Dockerfile | Owns |
-|---|---|---|
-| `slicer-web-slicer-gui-base:local` | `Dockerfile.base` | CUDA, Slicer, noVNC, VirtualGL, **TurboVNC**, `start.sh` — **replace with Hub tag later** |
-| `slicer-web-slicer-gui:local` | `Dockerfile` | Open-request poller, `launch-slicer.sh`, addons from `slicer-addons.json` |
-
-Backend runtime uses **`SLICER_GUI_IMAGE`** (the adapter). Set **`SLICER_GUI_BASE_IMAGE`** when deriving from a published base.
+| Layer | Dockerfile | Holds | Updates |
+|---|---|---|---|
+| Base `slicer-web-slicer-gui-base:local` | `Dockerfile.base` | CUDA, Slicer, noVNC, VirtualGL, TurboVNC, `start.sh` | Rarely (Slicer/CUDA upgrade); replace with a published Hub/GHCR image when upstream has one |
+| Adapter `slicer-web-slicer-gui:local` | `Dockerfile` | Open-request poller, `launch-slicer.sh`, add-ons baked from `slicer-addons.json` | Rarely (product wiring changes) |
+| Add-ons | `slicer-addons.json` | Extensions (Sandbox, SlicerHeart) and scripted modules (SimplifiedViewer) | Daily, by host sync into `data/slicer-addons/`; no image push |
 
 ```bash
-# Build both (from this directory or via helper)
-./build.sh          # Linux/macOS
-./build.ps1         # Windows PowerShell
-
-# Or via compose (builds base then adapter)
-docker compose --profile slicer-gui build slicer-gui-base slicer-gui
+./build.sh            # Linux/macOS: base, then adapter
+./build.ps1           # Windows
+# or: docker compose --profile slicer-gui build slicer-gui-base slicer-gui
 ```
 
-**Future switch (no app code change):**
+The backend starts seats from `SLICER_GUI_IMAGE` (the adapter). To build on a published base instead:
 
 ```bash
 # .env
 SLICER_GUI_BASE_IMAGE=ghcr.io/example/slicer-gui-gpu:5.10
-SLICER_GUI_BUILD_BASE=false   # skip local Dockerfile.base
+SLICER_GUI_BUILD_BASE=false        # skip Dockerfile.base; build.ps1 builds only the adapter
 SLICER_GUI_IMAGE=slicer-web-slicer-gui:local
-
-./build.ps1   # only builds the thin adapter FROM the Hub base
 ```
 
-Soft ask for upstream (optional): publish a versioned image and ideally honor `SLICER_STARTUP_SCRIPT` / keep calling `/usr/local/bin/launch-slicer.sh` so we can keep overlaying one file.
+Upstream ask (optional): publish a versioned image and keep calling `/usr/local/bin/launch-slicer.sh` (or honour `SLICER_STARTUP_SCRIPT`), so we can keep overlaying one file.
 
-## Compose profile
+## Seats
 
-This service is **optional** and does not start with the default stack:
+- The backend starts `slicer-gui-{userId}` (one per seat, `SLICER_GUI_MAX_SEATS_PER_USER`, default 2) on `slicer-seat-net`, shared only with nginx and the backend: a seat's Python console can't reach the databases or other services.
+- Browser path `/slicer-gui/user-{userId}-seat{n}/…` via nginx, checked per request against the signed-in user.
+- Files are staged into `data/slicer-gui/users/{userId}/seat{n}/`, mounted at `/home/slicer/data`; `slicer_session.py` polls `.open-request.json` and loads the file without restarting Slicer.
+- The page sends heartbeats. Closing the viewer parks the seat for a quick reopen (`SLICER_GUI_WARM_IDLE_SECONDS`, 30 min); a seat without heartbeats stops after `SLICER_GUI_SESSION_TTL_SECONDS`. Sign out everywhere stops the user's seats. Lease and watchdog: `backend/src/sessions/`.
+- On Windows Docker Desktop set `HOST_WORKSPACE_ROOT` so the backend can bind host folders into seats.
+- Settings → Viewer → **Use Full Slicer** (and **Use simplified viewer**) makes cases open in a seat by default.
 
-```bash
-docker compose --profile slicer-gui build slicer-gui-base slicer-gui
-docker compose --profile slicer-gui up -d slicer-gui
+**Shared debug desktop** (optional, admins only at `/slicer-gui/`): `docker compose --profile slicer-gui up -d slicer-gui`, with `docker-compose.slicer-gui-dev.yml` for dev script mounts. It uses `data/slicer-gui/` directly. VNC authentication is off by default (`VNC_ALLOW_NO_PASSWORD=true`); set it to `false` with `VNC_PASSWORD` to require one. Direct debug access: `http://127.0.0.1:6080/`.
+
+## Add-ons
+
+Keep Sandbox, SlicerHeart, SimplifiedViewer and future modules up to date without a new image for every change. All seats share one daily snapshot.
+
+```
+data/slicer-addons/          # host tree, not in any image
+  .last-sync                 # seats use the sync only once this exists
+  slicer-addons.json         # manifest copy from the last sync
+  modules/<Name>/            # scripted modules (git)
+  slicer.org/                # Extension Index packages
 ```
 
-VNC authentication is **off by default** (`VNC_ALLOW_NO_PASSWORD=true`). Set `VNC_ALLOW_NO_PASSWORD=false` and `VNC_PASSWORD=...` in `.env` if you need a password.
+New seats mount that tree read-only with `SLICER_ADDONS_SYNC=1` (no Extension Index call at seat start). Until the first sync they use the add-ons baked into the adapter.
 
-## Access
+**Set up**
 
-| Route | URL |
+1. Build the images (above) and set in `.env`: `SLICER_GUI_IMAGE`, `HOST_WORKSPACE_ROOT` if on Docker Desktop, and for SimplifiedViewer `SLICER_HEART_VIEWER_REPO` / `SLICER_HEART_VIEWER_REF` (pin a tag or SHA in production). `SLICER_ADDONS_HOST_DIR` if the tree lives elsewhere.
+2. Sync: `./sync-slicer-addons.sh` (or `python3 sync-slicer-addons.py`, or `.\sync-slicer-addons.ps1`). Needs Docker, git and Python 3; extensions are fetched in a one-shot container from `SLICER_GUI_IMAGE`.
+3. Schedule it daily, e.g. cron `0 4 * * * cd /path/to/slicer-web/slicer-gui-gpu && python3 sync-slicer-addons.py >> /var/log/slicer-addons-sync.log 2>&1`, or Windows Task Scheduler. A module repo can also trigger it on merge (SSH, Azure Run Command); don't rebuild the image for routine module commits.
+4. Check: `data/slicer-addons/.last-sync` lists the extensions and modules. Running seats keep their snapshot; new seats get the new one.
+
+**Add a scripted module:** add it under `modules` in `slicer-addons.json` (`name`, `subdir`, `entry_py`, `repo_env`, `ref_env`), set the repo/ref variables on the GPU host, and sync. Rebuild the adapter only to bake it in for hosts that never synced. **Add an extension:** its Extension Index name under `extensions`, then sync.
+
+Local development: `SLICER_HEART_VIEWER_LOCAL_PATH` mounts your `SimplifiedViewer` folder; `SLICER_GUI_MOUNT_DEV_SCRIPTS` mounts host launch scripts (off in production).
+
+## GPU hosts (Azure and similar)
+
+The app can run on managed containers; Full Slicer needs a GPU host that runs Docker with the backend ([docs/hosting.md](../docs/hosting.md)). On Azure: an NVIDIA VM (NCasT4_v3, NC or NV series) with Docker and the NVIDIA Container Toolkit, premium SSD for `data/slicer-addons` and `data/slicer-gui`, Azure Container Registry for the (rarely rebuilt) images, secrets in Key Vault or the VM environment, and the daily sync from cron or Azure Automation. `cloud-setup.sh` at the repo root prepares an Ubuntu GPU VM.
+
+The GPU host needs outbound HTTPS to the Extension Index and your git host during sync only; seats don't.
+
+## Troubleshooting
+
+| Symptom | Check |
 |---|---|
-| Via nginx (same origin as app) | `http://localhost:8000/slicer-gui/` |
-| Direct (localhost debug) | `http://127.0.0.1:6080/` |
-| VNC client | Not exposed on the host; use the browser URL above |
-
-Per-user Full Slicer seats (opened from a case): the backend starts `slicer-gui-{userId}` and mounts
-`data/slicer-gui/users/{userId}/` at `/home/slicer/data`. Staging writes `.open-request.json`
-there; `slicer_session.py` polls and loads the file (no process restart).
-
-Optional shared debug container (`compose --profile slicer-gui up slicer-gui`) still uses
-`data/slicer-gui/` directly.
-
-## Addons (`slicer-addons.json` + daily host sync)
-
-**Full setup (local, Hub base, Azure N-series, cron/webhook):**  
-→ **[docs/slicer-gui-addons.md](../docs/slicer-gui-addons.md)**
-
-Summary:
-
-| Kind | Source of truth | Example |
-|---|---|---|
-| **extensions** | Extension Index → host `data/slicer-addons/slicer.org` | `Sandbox`, `SlicerHeart` |
-| **modules** | Git → host `data/slicer-addons/modules/<name>` | `SimplifiedViewer` |
-
-1. Build/pull the adapter image **rarely**.  
-2. Run **daily** host sync (no image push):
-
-```powershell
-cd slicer-gui-gpu
-.\sync-slicer-addons.ps1
-```
-
-3. New seats mount that tree after `.last-sync` exists.
-
-Manifest: `slicer-addons.json`. Add catalog names under `extensions`; add scripted modules under `modules` (with `repo_env` / `ref_env`). `SimplifiedViewer` uses `SLICER_HEART_VIEWER_REPO` / `REF`.
-
-Local override: `SLICER_HEART_VIEWER_LOCAL_PATH`. Dev script mounts: `SLICER_GUI_MOUNT_DEV_SCRIPTS` (off in production).
-
-## Requirements
-
-- NVIDIA GPU + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-- ~15 GB disk for the **base** image build
-- NVIDIA Container Toolkit (see below)
-
-## Verify GPU inside the container
-
-```bash
-docker exec slicer-gui nvidia-smi
-docker compose --profile slicer-gui logs slicer-gui | grep -A5 "GPU Diagnostics"
-```
+| Seats ignore the sync | `data/slicer-addons/.last-sync` missing; the backend's `./data/slicer-addons` mount |
+| SimplifiedViewer missing after a sync | `SLICER_HEART_VIEWER_REPO` unset, so `modules/` is empty |
+| Extension sync fails | Image name, network from the host, `docker run` logs; seats keep the previous `slicer.org` |
+| Want the baked add-ons only | Delete `.last-sync` |
+| GPU not used | `docker exec <seat> nvidia-smi`; `docker compose --profile slicer-gui logs slicer-gui \| grep -A5 "GPU Diagnostics"` |

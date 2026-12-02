@@ -346,7 +346,7 @@ export class SlicerApp extends LitElement {
   }
 
   /**
-   * Session guards while signed in (docs/redirect-login-and-sessions-design.md, "Sessions"):
+   * Session guards while signed in (docs/auth.md, "Sessions"):
    *   - real use (page + same-origin viewer frames) is reported to the server; after the
    *     idle limit in every tab the page is hidden behind the sign-in dialog (work stays in memory);
    *   - any 401 opens that dialog and retries the request after signing in;

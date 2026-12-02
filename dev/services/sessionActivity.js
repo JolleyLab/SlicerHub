@@ -11,7 +11,7 @@
  *     page is hidden behind the sign-in dialog (unsaved work stays in memory);
  *   - in procedure mode there is no idle timeout (setIdleExempt(true)).
  *
- * docs/redirect-login-and-sessions-design.md ("Normal sessions").
+ * docs/auth.md ("Sessions").
  */
 
 const EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'];

@@ -156,9 +156,8 @@ services:
     container_name: keycloak
     # start-dev locally; set KEYCLOAK_START_COMMAND=start in production .env
     # (production mode: strict hostname, caching, no dev defaults).
-    command: >
-      ${KEYCLOAK_START_COMMAND:-start-dev}
-      --import-realm
+    # The realm is created and updated by scripts/setup-keycloak.mjs (docs/auth.md).
+    command: ${KEYCLOAK_START_COMMAND:-start-dev}
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
@@ -178,9 +177,6 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
     volumes:
-      # Realm JSON exported here is auto-imported on first start.
-      # Export: scripts/export-keycloak-realm.sh  (see keycloak/README.md)
-      - ./keycloak/realms:/opt/keycloak/data/import:ro
       # SlicerHub sign-in page theme (selected by scripts/setup-keycloak.mjs).
       # start-dev reloads theme edits live; production mode needs a restart.
       - ./keycloak/themes/slicerhub:/opt/keycloak/themes/slicerhub:ro

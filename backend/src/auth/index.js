@@ -8,7 +8,7 @@
  *
  * Sign-in is Keycloak's own page (OpenID Connect code flow + PKCE, auth/oidc.js);
  * the app never sees passwords. Keycloak's access/refresh tokens are not kept.
- * docs/redirect-login-and-sessions-design.md
+ * docs/auth.md
  *
  * AUTH_DEV_RELAXED=true (non-production only): shows a dev banner; Keycloak still applies
  * its own lockout and MFA rules.

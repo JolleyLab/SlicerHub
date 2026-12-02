@@ -1,7 +1,7 @@
 # Workflows (design)
 
 **Status:** first pass built (SlicerWeb, extensions only).
-**Related:** [slicer-gui-addons.md](./slicer-gui-addons.md) (Full Slicer extensions), [keycloak-case-groups.md](./keycloak-case-groups.md) (case roles).
+**Related:** [Full Slicer add-ons](../slicer-gui-gpu/README.md#add-ons), [case access](./auth.md#case-access).
 
 A **workflow** is a named, pre-defined viewer setup that people can create, share and launch.
 Today every SlicerWeb launch hardcodes `extensions=SlicerHeart`. Workflows replace that hardcoded value.

@@ -106,7 +106,7 @@ export async function authenticateToken(req, res, next) {
             throw new UnauthorizedError(msg('auth.session_invalid'), null, 'auth.session_invalid');
         }
 
-        // Session rules (docs/redirect-login-and-sessions-design.md, "Sessions"):
+        // Session rules (docs/auth.md, "Sessions"):
         //   procedure mode — exempt from idle and the 12 h limit until procedure_until,
         //                    then over (the workstation is not left signed in);
         //   otherwise      — 30 min idle, where only real use counts (POST /api/auth/activity
