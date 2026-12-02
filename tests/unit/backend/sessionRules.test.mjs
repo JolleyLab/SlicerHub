@@ -13,6 +13,7 @@ process.env.AUTH_PROVIDER = 'local'; // no Keycloak account checks in these test
 const rows = new Map(); // jti -> session row
 const writes = [];
 const store = { down: false }; // the session store (Payload) is unreachable
+const expiredKcSids = []; // Keycloak sign-ins of sessions past their end, for the cleanup
 const unavailable = () => { if (store.down) throw Object.assign(new Error('store down'), { statusCode: 503 }); };
 mock.module('../../../backend/src/auth/sessionStore.js', {
     namedExports: {
@@ -29,7 +30,7 @@ mock.module('../../../backend/src/auth/sessionStore.js', {
             return jtis.length;
         },
         deleteSessionsByUser: async () => 0,
-        deleteExpiredSessions: async () => 0,
+        deleteExpiredSessions: async () => expiredKcSids.splice(0),
     },
 });
 // Ending a session also ends its Keycloak sign-in (so a refresh asks for the password).
@@ -50,7 +51,7 @@ const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); timer.unref?.(); return timer; };
 
 const jwt = (await import('../../../backend/node_modules/jsonwebtoken/index.js')).default;
-const { authenticateToken, applyBackchannelLogout, verifiedTokenClaims } = await import('../../../backend/src/middleware/authMiddleware.js');
+const { authenticateToken, applyBackchannelLogout, verifiedTokenClaims, endExpiredSessions, endExpiredSessionsBeforeSignIn } = await import('../../../backend/src/middleware/authMiddleware.js');
 const { destroyAppSession } = await import('../../../backend/src/auth/session.js');
 const { resolveProcedureRequest } = await import('../../../backend/src/auth/procedureMode.js');
 
@@ -174,4 +175,25 @@ test('a back-channel logout that cannot be stored is still enforced on the next 
     const { err } = await run(token);
     assert.equal(err?.statusCode, 401);
     assert.equal(rows.has(jti), false);
+});
+
+test('sessions past their end that nobody came back to are deleted and their Keycloak sign-ins ended', async () => {
+    // e.g. procedure mode ran out while the workstation slept: no request ever ended it.
+    expiredKcSids.push('kc-asleep-1', 'kc-asleep-2');
+    assert.equal(await endExpiredSessions(), 2);
+    assert.deepEqual(endedKcSessions, ['kc-asleep-1', 'kc-asleep-2'], 'a refresh there asks for the password');
+    assert.equal(await endExpiredSessions(), 0, 'nothing left');
+});
+
+test('sign-in starts share one cleanup, and skip it if one ran in the last 15 s', async () => {
+    const now = Date.now() + 60 * 60 * 1000; // clear of any earlier run
+    expiredKcSids.push('kc-a');
+    const first = endExpiredSessionsBeforeSignIn(now);
+    assert.equal(endExpiredSessionsBeforeSignIn(now), first, 'arriving together: the same run');
+    assert.equal(await first, 1);
+
+    expiredKcSids.push('kc-b');
+    assert.equal(await endExpiredSessionsBeforeSignIn(now + 5_000), 0, 'ran 5 s ago: skipped');
+    assert.equal(await endExpiredSessionsBeforeSignIn(now + 16_000), 1, 'after 15 s: runs again');
+    assert.deepEqual(endedKcSessions, ['kc-a', 'kc-b']);
 });

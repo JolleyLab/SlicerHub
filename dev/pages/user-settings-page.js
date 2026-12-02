@@ -5,7 +5,7 @@ import { API_URL } from '../config.js';
 import { t } from '../i18n/index.js';
 import '../components/page-layout-template.js';
 import '../components/theme-toggle.js';
-import { openKeycloakPopup } from '../services/keycloakPopup.js';
+import { openKeycloakPopup, continueInThisTab, takeInTabResult } from '../services/keycloakPopup.js';
 import '../components/local-slicer-viewer-options.js';
 import '../components/home-layout-settings.js';
 import '../components/page-content-message.js';
@@ -97,6 +97,9 @@ export class UserSettingsPage extends LitElement {
 
     connectedCallback() {
         super.connectedCallback();
+        // Back from changing the password in this tab (popup blocked): show how it went.
+        const inTab = takeInTabResult('password');
+        if (inTab) this._showPasswordResult(inTab);
         this.hydrateProfileFromUser(this.user);
         this.loadProfile();
         window.addEventListener('beforeunload', this._onBeforeUnload);
@@ -417,16 +420,15 @@ export class UserSettingsPage extends LitElement {
     async _changePassword() {
         this._passwordStatus = null;
         this._passwordBusy = true;
-        let result;
-        try {
-            result = await openKeycloakPopup({ action: 'password' });
-        } catch {
-            this._passwordStatus = { state: 'error', text: t('auth.reauth.popupBlocked') };
-            return;
-        } finally {
-            this._passwordBusy = false;
-        }
-        if (result.ok) {
+        const result = await openKeycloakPopup({ action: 'password' });
+        this._passwordBusy = false;
+        this._showPasswordResult(result);
+    }
+
+    _showPasswordResult(result) {
+        if (result.code === 'popup_blocked') {
+            this._passwordStatus = { state: 'error', text: t('auth.reauth.popupBlocked'), blocked: true };
+        } else if (result.ok) {
             this._passwordStatus = { state: 'saved', text: t('auth.changePassword.changed') };
         } else if (result.code === 'login_action_cancelled' || result.code === 'popup_closed') {
             this._passwordStatus = { state: '', text: t('auth.changePassword.notChanged') };
@@ -574,6 +576,12 @@ export class UserSettingsPage extends LitElement {
                                 <span class="save-status" data-state=${this._passwordStatus?.state || ''} aria-live="polite">
                                     ${this._passwordStatus?.text || ''}
                                 </span>
+                                ${this._passwordStatus?.blocked ? html`
+                                    <button type="button" class="btn-save-profile"
+                                        @click=${() => continueInThisTab({ action: 'password' }, 'password')}>
+                                        ${t('auth.reauth.continueInTab')}
+                                    </button>
+                                ` : ''}
                             </section>
 
                             <section class="settings-section">

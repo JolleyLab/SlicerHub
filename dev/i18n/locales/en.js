@@ -94,7 +94,9 @@ export default {
             signIn: 'Sign in',
             signOut: 'Sign out',
             failed: "Couldn't sign you in. Please try again.",
-            popupBlocked: 'Your browser blocked the sign-in window. Allow pop-ups for this site, then try again.',
+            popupBlocked: 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again, or continue in this tab.',
+            continueInTab: 'Continue in this tab',
+            continueInTabUnsaved: 'Continuing in this tab reloads the page, so unsaved changes here will be lost.',
             waitingForPopup: 'Waiting for sign-in window...'
         },
         signingOut: 'Signing out...',

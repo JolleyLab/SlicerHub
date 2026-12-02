@@ -78,5 +78,12 @@ export const clearSessionProcedure = (id) => updateSession(id, {
 export const deleteSessionByJti = (tokenJti) => deleteWhere({ token_jti: { equals: String(tokenJti) } });
 export const deleteSessionsByKcSid = (kcSid) => deleteWhere({ kc_sid: { equals: String(kcSid) } });
 export const deleteSessionsByUser = (userId) => deleteWhere({ user_id: { equals: String(userId) } });
-export const deleteExpiredSessions = (now = Date.now()) =>
-    deleteWhere({ expires_at: { less_than: new Date(now).toISOString() } });
+/** Deletes sessions past their end (12 h, or procedure mode over); returns their Keycloak session ids. */
+export async function deleteExpiredSessions(now = Date.now()) {
+    const result = await client().delete({
+        collection: COLLECTION,
+        where: { expires_at: { less_than: new Date(now).toISOString() } },
+        depth: 0,
+    });
+    return (result?.docs || []).map((doc) => doc.kc_sid).filter(Boolean);
+}

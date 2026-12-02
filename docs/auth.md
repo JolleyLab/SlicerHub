@@ -17,7 +17,8 @@ Keycloak owns accounts: sign-in, sign-up, email verification, password reset and
 
 The backend runs the OpenID Connect authorization code flow with PKCE (`backend/src/auth/oidc.js`, using `jose`). Keycloak's tokens never reach the browser.
 
-1. A signed-out visit goes to `GET /api/auth/login/start?returnTo=…`, which sets a short-lived signed cookie (`state`, `nonce`, PKCE verifier; one per sign-in in progress, `sh_oidc_tx_*`, at most 5) and redirects to Keycloak's page at `/sso/`.
+1. A signed-out visit goes to `GET /api/auth/login/start?returnTo=…`, which sets a signed cookie (`state`, `nonce`, PKCE verifier; one per sign-in in progress, `sh_oidc_tx_*`, at most 5) and redirects to Keycloak's page at `/sso/`. The cookie lasts 30 minutes, as long as Keycloak keeps its page usable (`accessCodeLifespanLogin`); change both together.
+   - A sign-in that comes back after that (a tab left on Keycloak's page after a sign-out, used much later: Keycloak shows "timed out", restarts from the original request, and the app no longer knows it) is started again once, automatically (`dev/utils/loginRestart.js`); Keycloak completes it from the password just entered. A popup reports the failure to its page instead, since it might have been procedure mode or a password change.
 2. Keycloak redirects to `GET /api/auth/callback`. The backend checks `state`, exchanges the code, verifies the ID token (signature, issuer, audience, `nonce`), maps the Keycloak sub, email and roles to a user, and issues the app session. The return path must be relative (no open redirects).
 3. **App session:** a JWT in an `httpOnly`, `SameSite=Strict` cookie (`Secure` in production), plus a row in Payload `app-sessions` (`auth/sessionStore.js`) holding the Keycloak session id and the ID token, encrypted with `AUTH_TOKEN_KEY` (`auth/tokenCrypto.js`). Keycloak's access and refresh tokens are not kept.
 4. **Sign-out** deletes the row, clears the cookie, and sends the browser to Keycloak's end-session URL with `id_token_hint`. Without the ID token Keycloak asks "Sign out?" instead, so a shared workstation never signs back in silently. Only tokens this server signed can end a session.
@@ -68,7 +69,7 @@ Roles: `app-admin` (site admin), `app-org-admin` (registrations and groups), `ap
 
 - Started from the user menu: a length (default 8 h) or "until I end it", an acknowledgment every time, and a fresh password at Keycloak (`prompt=login&max_age=0`; the ID token's `auth_time` and account are checked).
 - While on: no idle timeout and no 12 h limit, until `procedure_until`. The account re-check and back-channel logout still apply. A banner shows the end time and "End procedure mode".
-- When it runs out the workstation is signed out of the app and Keycloak. Start and end are audit events.
+- When it runs out the workstation is signed out of the app and Keycloak, and the page shows "Procedure mode ended". The sign-out goes through Keycloak's page only when Keycloak won't ask "Do you want to log out?"; if the page was asleep or closed, the server's cleanup of expired sessions ends the Keycloak sign-in instead (every 5 minutes, and when a sign-in starts if it hasn't run in the last 15 seconds), so signing in there asks for the password. Start and end are audit events.
 - Settings: `PROCEDURE_MODE_ENABLED` (`true`), `PROCEDURE_MODE_DEFAULT_HOURS` (`8`), `PROCEDURE_MODE_MAX_HOURS` (`24`, clamped to the code cap).
 - Known gap: Full Slicer seats have their own lease timers, so a long network outage can still stop a seat.
 

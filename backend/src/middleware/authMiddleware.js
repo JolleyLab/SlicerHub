@@ -232,7 +232,7 @@ export async function getSessionOidc(tokenJti) {
 
 /**
  * Back-channel logouts whose rows couldn't be deleted (store unavailable). Refused in
- * authenticateToken and retried hourly; in memory, so a restart forgets them.
+ * authenticateToken and retried every 5 minutes; in memory, so a restart forgets them.
  */
 const pendingKcLogouts = new Set();
 
@@ -271,11 +271,42 @@ export async function endSession(tokenJti) {
     }
 }
 
-// Every hour: clean up expired sessions and retry pending back-channel logouts.
+/**
+ * Sessions past their end (12 h, or procedure mode over) that no request has ended: delete
+ * them and end their Keycloak sign-ins, so a workstation left alone (page asleep or closed)
+ * can't sign back in without the password. Runs every 5 minutes and when a sign-in starts
+ * (endExpiredSessionsBeforeSignIn).
+ * Best effort: a Keycloak end that fails isn't retried (the row is gone); Keycloak's own
+ * 30-minute idle limit still ends that sign-in.
+ */
+export async function endExpiredSessions(now = Date.now()) {
+    const kcSids = await deleteExpiredSessions(now);
+    await Promise.all(kcSids.map((kcSid) => endKeycloakSession(kcSid)
+        .catch((err) => console.warn('[auth] Could not end an expired Keycloak sign-in:', err?.message))));
+    return kcSids.length;
+}
+
+/**
+ * endExpiredSessions for each sign-in start, which anyone can call: requests arriving together
+ * share one run, and a run in the last 15 s is enough (that's the most a session that just
+ * ran out can still sign in without the password).
+ */
+const SIGN_IN_CLEANUP_GAP_MS = 15 * 1000;
+let signInCleanup = { at: 0, run: null };
+export function endExpiredSessionsBeforeSignIn(now = Date.now()) {
+    if (signInCleanup.run) return signInCleanup.run;
+    if (now - signInCleanup.at < SIGN_IN_CLEANUP_GAP_MS) return Promise.resolve(0);
+    signInCleanup.at = now;
+    signInCleanup.run = endExpiredSessions(now).finally(() => { signInCleanup.run = null; });
+    return signInCleanup.run;
+}
+
+// Every 5 minutes: end expired sessions and retry pending back-channel logouts.
+const SESSION_CLEANUP_MS = 5 * 60 * 1000;
 setInterval(() => {
-    deleteExpiredSessions().catch((err) => console.warn('[auth] Expired session cleanup failed:', err?.message));
+    endExpiredSessions().catch((err) => console.warn('[auth] Expired session cleanup failed:', err?.message));
     retryPendingKcLogouts();
-}, 60 * 60 * 1000);
+}, SESSION_CLEANUP_MS);
 
 /** Claims of a token this server signed (expired or not), else null. For sign-out paths. */
 export function verifiedTokenClaims(token) {
