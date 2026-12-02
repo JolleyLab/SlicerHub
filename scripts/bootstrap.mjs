@@ -124,11 +124,21 @@ function setUpSecrets() {
  * setup-keycloak.mjs and setup-payload-admin.mjs. Passed to both via env vars on the
  * child process (BOOTSTRAP_ADMIN_EMAIL / BOOTSTRAP_ADMIN_PASSWORD) — never written to
  * .env or any file; each sub-script still falls back to its own interactive prompt
- * when run standalone, outside of bootstrap.mjs.
+ * when run standalone, outside of bootstrap.mjs. If both are already set in the
+ * environment (CI: .github/workflows/tests.yml), there are no prompts.
  */
 async function collectAdminCredentials() {
     step('Admin account');
     console.log('  Used for both the Keycloak login and the Payload admin UI.');
+
+    // Unattended runs (CI) set both up front instead of answering the prompts.
+    const presetEmail = (process.env.BOOTSTRAP_ADMIN_EMAIL || '').trim();
+    const presetPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD || '';
+    if (presetEmail && presetPassword.length >= 8) {
+        ok(`Using BOOTSTRAP_ADMIN_EMAIL / BOOTSTRAP_ADMIN_PASSWORD from the environment (${presetEmail})`);
+        process.env.BOOTSTRAP_ADMIN_EMAIL = presetEmail;
+        return;
+    }
 
     let email = '';
     while (!email) {
@@ -162,6 +172,37 @@ function run(label, cmd, args = []) {
     }
 }
 
+/**
+ * Fail before `docker compose up` when a service asks for a container runtime the Docker
+ * engine doesn't have (e.g. `runtime: nvidia` on Docker Desktop). Older Compose releases
+ * (seen with v2.18) don't report that error: when another service waits on a health check,
+ * `up` and `create` sit at "Creating" forever instead.
+ */
+function checkContainerRuntimes() {
+    const config = spawnSync('docker', ['compose', 'config', '--format', 'json'],
+        { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    if (config.status !== 0) {
+        throw new Error(`docker compose config failed:\n${config.stderr.trim()}`);
+    }
+    const info = spawnSync('docker', ['info', '--format', '{{json .Runtimes}}'], { encoding: 'utf8' });
+    if (info.status !== 0) throw new Error('Could not read docker info. Is Docker running?');
+
+    const available = Object.keys(JSON.parse(info.stdout.trim() || '{}'));
+    const services  = JSON.parse(config.stdout).services || {};
+    const missing   = Object.entries(services)
+        .filter(([, svc]) => svc.runtime && !available.includes(svc.runtime))
+        .map(([name, svc]) => `${name} (runtime: ${svc.runtime})`);
+    if (missing.length) {
+        throw new Error(
+            `Docker has no container runtime for: ${missing.join(', ')}.\n` +
+            `     Available runtimes: ${available.join(', ') || 'none'}.\n` +
+            '     Install the NVIDIA Container Toolkit, or (Docker Desktop) override the service with\n' +
+            '     `runtime: runc` in a compose override file; GPU access then comes from its\n' +
+            '     deploy.resources device reservation. See DEPLOYMENT.md → Troubleshooting.');
+    }
+    ok(`Container runtimes available (${available.join(', ')})`);
+}
+
 function runScript(scriptPath) {
     // Invoke sub-script directly via the Node binary — spawnSync without shell
     // so a path with spaces (e.g. C:\Program Files\nodejs\node.exe) is not split.
@@ -189,6 +230,7 @@ async function main() {
     setUpSecrets();
 
     step('Starting services  (docker compose up -d)');
+    checkContainerRuntimes();
     run('docker compose up', 'docker', ['compose', 'up', '-d']);
     ok('Services started');
 
