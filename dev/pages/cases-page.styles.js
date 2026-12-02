@@ -9,7 +9,7 @@ export const casesPageStyles = css`
         box-sizing: border-box;
     }
 
-    /* â”€â”€â”€ Detail: layout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+    /* Detail: layout */
     .case-detail {
         display: flex;
         flex-direction: column;
@@ -96,11 +96,12 @@ export const casesPageStyles = css`
         }
     }
 
-    /* â”€â”€â”€ Detail: toolbar + header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+    /* Detail: toolbar + header */
     .quiet-button {
         border: 1px solid var(--color-border);
         border-radius: 6px;
         padding: 6px 12px;
+        min-height: var(--tap-target-min, 0px);
         font: inherit;
         font-size: 0.8rem;
         font-weight: 600;
@@ -143,7 +144,7 @@ export const casesPageStyles = css`
         vertical-align: middle;
     }
 
-    /* â”€â”€â”€ File upload â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+    /* File upload */
     .upload-action-row {
         display: flex;
         align-items: center;
@@ -253,7 +254,7 @@ export const casesPageStyles = css`
         pointer-events: none;
     }
 
-    /* â”€â”€â”€ Buttons â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+    /* Buttons */
     .primary-button,
     .secondary-button {
         border-radius: 6px;
@@ -267,6 +268,7 @@ export const casesPageStyles = css`
         align-items: center;
         line-height: 1.2;
         white-space: nowrap;
+        min-height: var(--tap-target-min, 0px);
     }
 
     .primary-button {
@@ -303,7 +305,7 @@ export const casesPageStyles = css`
         cursor: not-allowed;
     }
 
-    /* â”€â”€â”€ Dark mode overrides â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+    /* Dark mode overrides */
 
     :host-context([data-theme='dark']) .upload-action-row {
         background: var(--color-panel);
@@ -355,7 +357,7 @@ export const casesPageStyles = css`
         border-top-color: var(--color-border);
     }
 
-    /* â”€â”€â”€ Viewer overlay (edge-to-edge; header is the only chrome) â”€â”€ */
+    /* Viewer overlay (edge-to-edge; header is the only chrome) */
     .iframe-overlay {
         position: fixed;
         inset: 0;
@@ -401,32 +403,6 @@ export const casesPageStyles = css`
         flex-shrink: 0;
         gap: 10px;
         align-items: center;
-    }
-
-    /* Phone width: the title takes its own line and the actions wrap below it. */
-    @media (max-width: 600px) {
-        .iframe-header {
-            flex-wrap: wrap;
-            gap: 6px 10px;
-            padding: 8px 10px;
-        }
-
-        .iframe-title {
-            flex: 1 1 100%;
-        }
-
-        .iframe-header-actions {
-            flex-shrink: 1;
-            flex-wrap: wrap;
-            justify-content: flex-end;
-            gap: 6px;
-            margin-left: auto;
-        }
-
-        .iframe-header-actions .primary-button,
-        .iframe-header-actions .secondary-button {
-            padding: 6px 12px;
-        }
     }
 
     .iframe-container {
@@ -503,6 +479,7 @@ export const casesPageStyles = css`
         display: inline-flex;
         align-items: stretch;
         height: 34px;
+        min-height: var(--tap-target-min, 0px);
         border: 1px solid transparent;
         border-radius: var(--radius-lg);
     }
@@ -512,6 +489,7 @@ export const casesPageStyles = css`
     }
     .open-with-icon {
         width: 30px; /* 3px around the 24px icon: room for the hover tint, not so wide it drifts from the ▾ */
+        min-width: var(--tap-target-min, 0px);
         padding: 0;
         border: none;
         border-radius: var(--radius-lg) 0 0 var(--radius-lg);
@@ -525,7 +503,7 @@ export const casesPageStyles = css`
     .open-with-icon .icon-tile { --icon-tile-size: 24px; }
     .open-with-split open-with-menu::part(trigger) {
         height: 100%;
-        min-width: 24px;
+        min-width: max(24px, var(--tap-target-min, 0px));
         border-left: 1px solid transparent;
         border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
     }
