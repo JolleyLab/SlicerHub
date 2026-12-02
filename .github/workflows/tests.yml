@@ -1,0 +1,132 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same PR or branch cancels the run still going.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            dev/package-lock.json
+
+      # The tests import the backend's and the frontend's packages.
+      - name: Install backend packages
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: Install frontend packages
+        working-directory: dev
+        run: npm ci --no-audit --no-fund
+
+      - name: Run unit tests
+        working-directory: tests
+        run: npm test
+
+  smoke:
+    name: Browser smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # SlicerWeb for the tests: the public build of the SlicerWeb app. Its deploy branch holds
+      # one build and is replaced on each publish, so it can't be pinned to a commit.
+      SLICERWEB_APP_REPO: https://github.com/Slicer/slicerweb-app.git
+      SLICERWEB_APP_BRANCH: deploy/latest
+      E2E_USER: ci-admin@example.com
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+
+      - name: Fetch SlicerWeb (without its sample data)
+        run: |
+          git clone --quiet --depth 1 --branch "$SLICERWEB_APP_BRANCH" --filter=blob:none --no-checkout \
+            "$SLICERWEB_APP_REPO" "$RUNNER_TEMP/slicerweb"
+          cd "$RUNNER_TEMP/slicerweb"
+          git sparse-checkout set --no-cone '/*' '!/sample-data/*'
+          git checkout --quiet
+          sha=$(git rev-parse HEAD)
+          rm -rf .git
+          # The same build serves both channels: the app's channel switch is what's tested.
+          for channel in stable latest; do
+            mkdir -p "$GITHUB_WORKSPACE/data/slicerweb-$channel"
+            cp -a . "$GITHUB_WORKSPACE/data/slicerweb-$channel/"
+            printf '%s' "$sha" > "$GITHUB_WORKSPACE/data/slicerweb-$channel/.version"
+          done
+          echo "SlicerWeb: $SLICERWEB_APP_REPO $SLICERWEB_APP_BRANCH at $sha" >> "$GITHUB_STEP_SUMMARY"
+          du -sh "$GITHUB_WORKSPACE/data/slicerweb-stable"
+
+      - name: Configure the stack
+        run: |
+          cat > .env <<EOF
+          COMPOSE_PROFILES=keycloak,payload
+          AUTH_PROVIDER=keycloak
+          COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml
+          HOST_WORKSPACE_ROOT=$GITHUB_WORKSPACE
+          EOF
+          password="Ci-$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          echo "E2E_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Build, start and set up the stack
+        env:
+          BOOTSTRAP_ADMIN_EMAIL: ${{ env.E2E_USER }}
+          BOOTSTRAP_ADMIN_PASSWORD: ${{ env.E2E_PASSWORD }}
+        run: node scripts/bootstrap.mjs
+
+      - name: Wait for the app
+        run: |
+          for i in $(seq 1 60); do
+            me=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/auth/me || true)
+            sw=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/slicerweb/stable/ || true)
+            if [ "$me" = 401 ] && [ "$sw" = 200 ]; then echo "ready after ${i}x5s"; exit 0; fi
+            sleep 5
+          done
+          echo "app not ready: /api/auth/me=$me /slicerweb/stable/=$sw"; exit 1
+
+      - name: Install Playwright
+        working-directory: tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Run browser smoke tests
+        working-directory: tests
+        run: npm run test:e2e
+
+      - name: Collect container logs
+        if: failure()
+        run: docker compose logs --no-color --timestamps > "$RUNNER_TEMP/compose.log" 2>&1 || true
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: smoke-test-results
+          path: |
+            tests/playwright-report/
+            tests/test-results/
+            ${{ runner.temp }}/compose.log
+          retention-days: 14

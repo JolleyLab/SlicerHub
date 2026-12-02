@@ -1,0 +1,13 @@
+# CI only (.github/workflows/tests.yml), layered on docker-compose.yml with COMPOSE_FILE.
+# Needs Docker Compose 2.24 or later (`!reset`).
+#
+# GitHub's runners have no GPU and no NVIDIA runtime, and the browser smoke tests don't open
+# Trame. backend and nginx depend on trame-job, so it can't simply be left out: it becomes
+# a container that exits at once, and its 6 GB image isn't built.
+services:
+  trame-job:
+    build: !reset null
+    image: busybox:stable
+    command: ["true"]
+    runtime: !reset null
+    deploy: !reset {}

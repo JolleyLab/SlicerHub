@@ -1,8 +1,12 @@
 {
     "name": "slicer-web-tests",
     "private": true,
-    "description": "Unit tests for the backend and dev (frontend) code. Uses the built-in node test runner (Node 22+ for the glob). tests/full-slicer holds the separate load-test harness.",
+    "description": "Unit tests for the backend and dev (frontend) code, with the built-in node test runner (Node 22+ for the glob), and browser smoke tests against a running stack, with Playwright (e2e/). tests/full-slicer holds the separate load-test harness.",
     "scripts": {
-        "test": "node --experimental-test-module-mocks --test \"unit/**/*.test.mjs\""
+        "test": "node --experimental-test-module-mocks --test \"unit/**/*.test.mjs\"",
+        "test:e2e": "playwright test"
+    },
+    "devDependencies": {
+        "@playwright/test": "^1.65.2"
     }
 }
