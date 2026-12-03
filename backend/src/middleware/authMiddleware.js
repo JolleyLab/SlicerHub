@@ -8,6 +8,7 @@ import { getCurrentAccount } from '../auth/accountRefresh.js';
 import { isAppUserGateReady } from '../services/appUserGate.js';
 import { endKeycloakSession } from '../services/keycloakAdmin.js';
 import { recordAuthEvent } from '../auth/auditLog.js';
+import { getAuthProviderName } from '../auth/index.js'; // circular, but only called at run time
 
 /**
  * What an account still waiting for approval may call: who am I (to show the
@@ -108,11 +109,7 @@ export async function authenticateToken(req, res, next) {
         const procedureUntilMs = session.procedure_until ? parseDbTime(session.procedure_until) : null;
         if (procedureUntilMs) {
             if (Date.now() >= procedureUntilMs) {
-                // Only the request that clears it records the end, so concurrent ones don't log it twice.
-                if (clearSessionProcedure(session.id)) {
-                    recordAuthEvent({ event: 'procedure_mode_end', userId: decoded.userId, detail: 'ran_out' });
-                }
-                endSession(decoded.jti);
+                endSession(decoded.jti); // records procedure_mode_end / ran_out
                 throw new UnauthorizedError(msg('auth.procedure_mode_ended'), 'PROCEDURE_MODE_ENDED', 'auth.procedure_mode_ended');
             }
         } else {
@@ -260,10 +257,28 @@ export function getSessionOidc(tokenJti) {
     };
 }
 
+/**
+ * Every session delete goes through here. A session whose procedure mode has run out
+ * records procedure_mode_end / ran_out as it goes, however it ends: a request after the
+ * end time, the token expiring with it, the page's own sign-out, or the hourly sweep
+ * (browser closed). The read and delete run back to back (synchronous), so concurrent
+ * requests can't record it twice. Returns rows deleted.
+ */
+function deleteSessionsWhere(where, ...args) {
+    const withProcedure = db.prepare(`SELECT user_id, procedure_until FROM sessions WHERE (${where}) AND procedure_until IS NOT NULL`).all(...args);
+    const deleted = db.prepare(`DELETE FROM sessions WHERE ${where}`).run(...args)?.changes ?? 0;
+    for (const row of withProcedure) {
+        if (parseDbTime(row.procedure_until) <= Date.now()) {
+            recordAuthEvent({ event: 'procedure_mode_end', provider: getAuthProviderName(), userId: row.user_id, detail: 'ran_out' });
+        }
+    }
+    return deleted;
+}
+
 /** End every app session tied to a Keycloak session (back-channel logout). Returns rows deleted. */
 export function deleteSessionsByKcSid(kcSid) {
     if (!kcSid) return 0;
-    return db.prepare('DELETE FROM sessions WHERE kc_sid = ?').run(kcSid)?.changes ?? 0;
+    return deleteSessionsWhere('kc_sid = ?', kcSid);
 }
 
 /**
@@ -271,7 +286,7 @@ export function deleteSessionsByKcSid(kcSid) {
  * which may share the same Keycloak sign-in; everything else uses endSession().
  */
 export function deleteSession(tokenJti) {
-    db.prepare('DELETE FROM sessions WHERE token_jti = ?').run(tokenJti);
+    deleteSessionsWhere('token_jti = ?', tokenJti);
 }
 
 /**
@@ -294,14 +309,15 @@ export function endSession(tokenJti) {
  * Delete all sessions for a user
  */
 export function deleteAllUserSessions(userId) {
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    deleteSessionsWhere('user_id = ?', userId);
 }
 
 /**
- * Clean up expired sessions
+ * Clean up expired sessions. expires_at is an ISO string, so datetime() puts it in
+ * CURRENT_TIMESTAMP's form before comparing (as text, "T" sorts after " ").
  */
 export function cleanExpiredSessions() {
-    db.prepare('DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP').run();
+    deleteSessionsWhere('datetime(expires_at) < CURRENT_TIMESTAMP');
 }
 
 // Clean up expired sessions every hour

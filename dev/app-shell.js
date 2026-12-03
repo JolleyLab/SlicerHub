@@ -627,6 +627,11 @@ export class SlicerApp extends LitElement {
       markActive();
       this._applySessionInfo({ ...(this._sessionInfo || {}), procedureMode: { active: false } });
     }
+    // The banner (with the button that had focus) is gone: keep focus at the same spot
+    // in the page instead of letting it fall back to the top, and say what happened.
+    this._procedureAnnouncement = t('procedureMode.ended');
+    await this.updateComplete;
+    this.shadowRoot?.querySelector('.procedure-announcer')?.focus();
   }
 
   /**
@@ -704,11 +709,12 @@ export class SlicerApp extends LitElement {
 
   _renderProcedureBanner() {
     const pm = getSessionState().procedureMode;
-    if (!this.isAuthenticated || !pm?.active) return '';
+    if (!this.isAuthenticated) return '';
     // Not the banner itself as a live region: its countdown would be read out every minute.
+    // Rendered with or without the banner, so it can also take focus when the banner goes.
     return html`
-      <div class="visually-hidden" role="status">${this._procedureAnnouncement}</div>
-      ${this._procedureBannerCollapsed ? this._renderProcedureTab(pm) : this._renderProcedureBannerFull(pm)}
+      <div class="visually-hidden procedure-announcer" role="status" tabindex="-1">${this._procedureAnnouncement}</div>
+      ${!pm?.active ? '' : this._procedureBannerCollapsed ? this._renderProcedureTab(pm) : this._renderProcedureBannerFull(pm)}
     `;
   }
 

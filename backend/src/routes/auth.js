@@ -15,7 +15,7 @@ import { sendRegistrationReceivedEmail } from '../services/mail.js';
 import { requireAllowedWebOrigin } from '../auth/originCheck.js';
 import { recordAuthEvent } from '../auth/auditLog.js';
 import config from '../config/index.js';
-import { msg } from '../i18n/index.js';
+import { msg, MESSAGE_LOCALE } from '../i18n/index.js';
 import { escapeHtml, escapeAttr } from '../utils/html.js';
 import express from 'express';
 import multer from 'multer';
@@ -44,7 +44,7 @@ function sendPopupResult(res, { ok, code = null }) {
     // If the page is still there after window.close() (iOS Safari keeps the tab open),
     // the status switches to the "switch back to your SlicerHub tab" text.
     res.status(200).type('html').send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(msg('auth.popup_title'))}</title>
+<html lang="${escapeAttr(MESSAGE_LOCALE)}"><head><meta charset="utf-8"><title>${escapeHtml(msg('auth.popup_title'))}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="font-family:-apple-system,'Segoe UI',Roboto,sans-serif;padding:24px;color:#040316;background:#ecf4f9">
 <p id="status" role="status" data-still-open="${escapeAttr(msg(`${key}_open`))}">${escapeHtml(msg(key))}</p>
@@ -285,7 +285,7 @@ export default function authRoutes(app) {
             recordAuthEvent({ event: 'password_change', provider: 'keycloak-redirect', userId: result.user.id });
         }
         if (procedure) {
-            recordAuthEvent({ event: 'procedure_mode_start', provider: 'keycloak-redirect', userId: result.user.id, detail: procedure.procedureOpenEnded ? 'until_ended' : `${procedure.hours}h` });
+            recordAuthEvent({ event: 'procedure_mode_start', provider: getAuthProviderName(), userId: result.user.id, detail: procedure.procedureOpenEnded ? 'until_ended' : `${procedure.hours}h` });
         }
         if (result.popup) return sendPopupResult(res, { ok: true });
         res.redirect(302, result.returnTo);
@@ -303,8 +303,8 @@ export default function authRoutes(app) {
 
     /** End procedure mode: back to normal session rules (idle window restarts now). */
     app.post('/api/auth/procedure-mode/end', requireAllowedWebOrigin, authenticateToken, (req, res) => {
-        if (req.user.procedureUntil) {
-            clearSessionProcedure(req.user.sessionId);
+        // Only the request that clears it records the end (double-click, two tabs).
+        if (req.user.procedureUntil && clearSessionProcedure(req.user.sessionId)) {
             recordAuthEvent({ event: 'procedure_mode_end', provider: getAuthProviderName(), userId: req.user.id, detail: 'ended_by_user' });
         }
         res.json({ procedureMode: { active: false } });

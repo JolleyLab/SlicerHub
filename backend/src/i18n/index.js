@@ -9,6 +9,8 @@
 import en from './locales/en.js';
 
 const catalog = en;
+/** Language of the catalog in use, for lang="" on pages the server writes itself. */
+export const MESSAGE_LOCALE = 'en';
 
 function lookup(key) {
     if (!key || typeof key !== 'string') return undefined;
