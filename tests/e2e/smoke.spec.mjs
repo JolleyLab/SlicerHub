@@ -6,12 +6,6 @@ const USER = process.env.E2E_USER || '';
 const PASSWORD = process.env.E2E_PASSWORD || '';
 
 /**
- * Failed requests that are known and harmless. SlicerWeb's latest build requests `xr/log`
- * (WebXR logging), which static hosting doesn't serve: neither nginx here nor GitHub Pages.
- */
-const KNOWN_FAILED_REQUESTS = [/\/slicerweb\/[a-z]+\/xr\/log$/];
-
-/**
  * Errors the page throws or logs, and requests that fail; a smoke test fails on any of them.
  * A failed request is recorded by URL (the console's "Failed to load resource" has none).
  */
@@ -24,7 +18,7 @@ function collectErrors(page) {
         }
     });
     page.on('response', (res) => {
-        if (res.status() >= 400 && !KNOWN_FAILED_REQUESTS.some((re) => re.test(res.url()))) {
+        if (res.status() >= 400) {
             errors.push(`HTTP ${res.status()}: ${res.request().method()} ${res.url()}`);
         }
     });
