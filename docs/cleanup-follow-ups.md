@@ -24,7 +24,6 @@ All direct npm dependencies of `backend`, `dev` and `payload-admin` are MIT, ISC
 
 - **Unused frontend messages:** about 56 keys in `dev/i18n/locales/en.js` (mostly settings, files, groups, auth and cases; checked 2026-12-01) have no literal `t('…')` caller. Some may be shown by key from server error codes, so check each before deleting. Keys built at run time (`notifications.*`, `workflows.*`, `api.*`) weren't counted.
 - **`dev/index.html` has no viewport meta tag:** phones get the 980 px desktop layout.
-- **`.env`:** `DIRECTUS_TOKEN` is still set locally and nothing reads it any more.
 
 ## Cookies and privacy notice
 

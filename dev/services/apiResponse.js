@@ -43,7 +43,7 @@ export function friendlyCasesError(raw, fallback = 'Something went wrong. Please
     if (
         /only case admins can|collaborators can invite|pending invite|already on this case|already has a pending/i.test(lower)
         && text.length <= 160
-        && !/directus|collection|case_directus|grant |token|probe|INTERNAL_SERVER/i.test(lower)
+        && !/collection|grant |token|probe|INTERNAL_SERVER/i.test(lower)
     ) {
         return text;
     }
@@ -53,11 +53,11 @@ export function friendlyCasesError(raw, fallback = 'Something went wrong. Please
     }
     if (
         status === 403
-        || /permission|forbidden|access fields|access collection|not allowed to|denied|directus:/i.test(lower)
+        || /permission|forbidden|access fields|access collection|not allowed to|denied/i.test(lower)
     ) {
         return t('errors.noPermission');
     }
-    if (/no (directus )?user found with that email/i.test(lower)) {
+    if (/no user found with that email/i.test(lower)) {
         return t('errors.noAccountWithEmail');
     }
     if (status === 404 || /\bnot found\b/i.test(lower)) {
@@ -90,7 +90,7 @@ export function friendlyCasesError(raw, fallback = 'Something went wrong. Please
     if (/couldn't update people|could not update people/i.test(lower)) {
         return t('errors.peopleSaveFailed');
     }
-    if (/directus|collection |queried in|invalid payload|unknown field|filter\[|case_directus|INTERNAL_SERVER/i.test(lower)) {
+    if (/collection |queried in|invalid payload|unknown field|filter\[|INTERNAL_SERVER/i.test(lower)) {
         return fallback;
     }
 
