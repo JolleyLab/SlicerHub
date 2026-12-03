@@ -1,6 +1,6 @@
 /**
- * Authorization check for viewer traffic proxied by nginx (Full Slicer noVNC seats,
- * Trame sessions). nginx calls this through `auth_request` before every request and
+ * Authorization check for viewer traffic proxied by nginx (Full Slicer noVNC seats).
+ * nginx calls this through `auth_request` before every request and
  * WebSocket upgrade to a viewer container; 2xx lets the request through, 401/403 block it.
  *
  * nginx passes the normalized request path (its $uri, the same value its location regexes
@@ -9,8 +9,6 @@
  */
 
 import { authenticateToken } from '../middleware/authMiddleware.js';
-import { getSession } from '../sessions/leaseRegistry.js';
-import { SESSION_KINDS } from '../sessions/kinds.js';
 
 /**
  * Decide whether `user` may reach the viewer at `uri`.
@@ -18,10 +16,9 @@ import { SESSION_KINDS } from '../sessions/kinds.js';
  *
  * @param {string} uri      Normalized request path (no query string)
  * @param {{ id: string|number, role?: string }} user
- * @param {{ getTrameSession?: (userId: string) => any }} [deps]
  * @returns {boolean}
  */
-export function isViewerPathAllowed(uri, user, { getTrameSession } = {}) {
+export function isViewerPathAllowed(uri, user) {
     if (!user || user.id == null) return false;
     const userId = String(user.id);
     const path = String(uri || '');
@@ -34,24 +31,8 @@ export function isViewerPathAllowed(uri, user, { getTrameSession } = {}) {
             || (target.startsWith(`${userId}-seat`) && /^[0-9]+$/.test(target.slice(userId.length + 5)));
     }
 
-    // /trame-session/user-{X}/... → container trame-session-{X}
-    const trame = /^\/trame-session\/user-([^/]+)(?:\/.*)?$/.exec(path);
-    if (trame) {
-        return trame[1] === userId;
-    }
-
-    // /trame-session-port/{port}/... → the port of the caller's own Trame session
-    const port = /^\/trame-session-port\/([0-9]+)(?:\/.*)?$/.exec(path);
-    if (port) {
-        const lookup = getTrameSession || ((id) => getSession(SESSION_KINDS.TRAME, id));
-        const session = lookup(userId);
-        const owned = Number(session?.metadata?.sessionPort);
-        return Number.isInteger(owned) && owned === Number(port[1]);
-    }
-
-    // Shared debug desktop (/slicer-gui/...) and legacy single Trame (/trame/...): admins only.
-    if (path === '/slicer-gui' || path.startsWith('/slicer-gui/')
-        || path === '/trame' || path.startsWith('/trame/')) {
+    // Shared debug desktop (/slicer-gui/...): admins only.
+    if (path === '/slicer-gui' || path.startsWith('/slicer-gui/')) {
         return user.role === 'admin';
     }
 

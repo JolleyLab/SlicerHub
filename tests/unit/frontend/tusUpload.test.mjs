@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { File } from 'node:buffer';
 import { tusUpload, TusError } from '../../../dev/services/tusUpload.js';
 
-const ENDPOINT = 'http://localhost/api/directus/files/tus';
-const UPLOAD_URL = 'http://localhost/api/directus/files/tus/upload-1';
+const ENDPOINT = 'http://localhost/api/cases/case-1/files/tus';
+const UPLOAD_URL = 'http://localhost/api/cases/case-1/files/tus/upload-1';
 
 /**
  * A scripted in-memory TUS server behind the transport interface. `hooks.patch(n)` may return an HTTP

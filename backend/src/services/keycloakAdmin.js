@@ -62,6 +62,11 @@ export async function endKeycloakSession(sid) {
     }
 }
 
+/** Keycloak "log out user": ends all its sign-ins and stamps notBefore (auth/accountRefresh.js). */
+export async function logoutKeycloakUser(keycloakUserId) {
+    await keycloakPost(`/users/${encodeURIComponent(keycloakUserId)}/logout`);
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------

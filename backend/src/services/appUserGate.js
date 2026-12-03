@@ -7,7 +7,7 @@
  *
  * Until this one-off grant is confirmed, the gate stays open (authMiddleware), so
  * existing users are never locked out by deploy order or a Keycloak hiccup.
- * docs/redirect-login-and-sessions-design.md (rollout phase 3).
+ * docs/auth.md ("Accounts").
  */
 
 import config from '../config/index.js';

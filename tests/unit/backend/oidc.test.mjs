@@ -70,6 +70,14 @@ test('only same-site relative return paths are allowed after login', () => {
 
 // ── beginLogin ────────────────────────────────────────────────────────────
 
+test('a failed sign-in goes back to the page it started from, with the error; never off-site', () => {
+    assert.equal(oidc.withLoginError('/?view=settings', 'login_action_cancelled'), '/?view=settings&login_error=login_action_cancelled');
+    assert.equal(oidc.withLoginError('/cases#top', 'login_failed'), '/cases?login_error=login_failed#top');
+    for (const unsafe of ['https://evil.example/', '//evil.example', String.raw`/\evil`, undefined]) {
+        assert.equal(oidc.withLoginError(unsafe, 'login_failed'), '/?login_error=login_failed', String(unsafe));
+    }
+});
+
 test('login redirects to Keycloak with PKCE S256, state, nonce and our callback', async () => {
     const { url, state, nonce } = await begin();
     assert.equal(`${url.origin}${url.pathname}`, META.authorization_endpoint);
@@ -100,6 +108,19 @@ test('each sign-in in progress gets its own cookie, named from its state (two ta
 });
 
 // ── completeLogin ─────────────────────────────────────────────────────────
+
+test('a sign-in can take as long as Keycloak keeps its page usable (30 minutes), not longer', async (t) => {
+    const startedAt = Date.now();
+    const { started, state } = await begin();
+    assert.equal(started.txMaxAgeMs, 30 * 60 * 1000, 'the cookie lasts as long as the token inside it');
+    // Keycloak's "cancelled" answer is checked after the sign-in cookie, so "denied" means the
+    // cookie was still accepted and "expired" that it wasn't.
+    const finish = () => oidc.completeLogin({ query: { error: 'access_denied', state }, txCookie: started.txCookie });
+    t.mock.timers.enable({ apis: ['Date'], now: startedAt + 29 * 60 * 1000 });
+    await assert.rejects(finish(), { code: 'login_denied' });
+    t.mock.timers.setTime(startedAt + 31 * 60 * 1000);
+    await assert.rejects(finish(), { code: 'login_expired' });
+});
 
 test('a valid callback exchanges the code with the PKCE verifier and maps the user', async () => {
     const { started, state, nonce } = await begin('/?view=cases');

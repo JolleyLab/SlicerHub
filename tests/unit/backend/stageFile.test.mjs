@@ -35,3 +35,12 @@ test('with no start module, the request has none; Simplified still uses its own 
     assert.equal('startModule' in request, false);
     assert.equal(request.useSimplifiedViewer, true);
 });
+
+test('an attachment whose file is missing from disk is a 404 the person can read', async () => {
+    await assert.rejects(stage({ sourcePath: path.join(root, 'gone.mrb') }), (err) => {
+        assert.equal(err.statusCode, 404);
+        assert.equal(err.messageKey, 'file.missing_on_server');
+        assert.match(err.message, /missing from the server/);
+        return true;
+    });
+});

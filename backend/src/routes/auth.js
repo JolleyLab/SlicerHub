@@ -19,15 +19,13 @@ import { msg } from '../i18n/index.js';
 import express from 'express';
 import multer from 'multer';
 import {
-    beginLogin, completeLogin, buildLogoutUrl, verifyLogoutToken,
+    beginLogin, completeLogin, buildLogoutUrl, verifyLogoutToken, withLoginError,
     txCookieName, TX_COOKIE_PREFIX, LEGACY_TX_COOKIE, MAX_TX_COOKIES,
 } from '../auth/oidc.js';
 import { authCookieOptions } from '../auth/session.js';
 import { encryptTokenPayload, decryptTokenPayload } from '../auth/tokenCrypto.js';
-import {
-    getSessionOidc, deleteSessionsByKcSid, decodeToken, deleteSession,
-    touchSessionActivity, clearSessionProcedure,
-} from '../middleware/authMiddleware.js';
+import { getSessionOidc, applyBackchannelLogout, verifiedTokenClaims, endExpiredSessionsBeforeSignIn } from '../middleware/authMiddleware.js';
+import { deleteSessionByJti, touchSession, clearSessionProcedure } from '../auth/sessionStore.js';
 import { procedureModeSettings, resolveProcedureRequest, procedureIntentFromQuery } from '../auth/procedureMode.js';
 import jwtLib from 'jsonwebtoken';
 
@@ -53,19 +51,17 @@ window.close();
 }
 
 /** Procedure mode of the session the browser holds, if still running; else null. */
-function currentCookieSessionProcedure(req) {
-    const raw = req.cookies?.token;
-    const jti = raw ? decodeToken(raw)?.jti : null;
-    const { procedureUntil, procedureOpenEnded } = getSessionOidc(jti);
+async function currentCookieSessionProcedure(req) {
+    const jti = verifiedTokenClaims(req.cookies?.token)?.jti;
+    const { procedureUntil, procedureOpenEnded } = await getSessionOidc(jti);
     if (!procedureUntil || Date.parse(procedureUntil) <= Date.now()) return null;
     return { procedureUntil, procedureOpenEnded };
 }
 
 /** End the session the browser currently holds (a new sign-in replaces it). */
-function endCurrentCookieSession(req) {
-    const raw = req.cookies?.token;
-    const jti = raw ? decodeToken(raw)?.jti : null;
-    if (jti) deleteSession(jti);
+async function endCurrentCookieSession(req) {
+    const jti = verifiedTokenClaims(req.cookies?.token)?.jti;
+    if (jti) await deleteSessionByJti(jti);
 }
 import { forgetAccount } from '../auth/accountRefresh.js';
 import { isAppUserGateReady } from '../services/appUserGate.js';
@@ -158,7 +154,7 @@ export default function authRoutes(app) {
 
             // Re-issue the session so the new name is in the token; same sign-in time,
             // Keycloak link, procedure mode and approval state.
-            const { user: updatedUser } = issueAppSession(req, res, {
+            const { user: updatedUser } = await issueAppSession(req, res, {
                 id: req.user.id,
                 username: req.user.username,
                 role: req.user.role,
@@ -168,12 +164,15 @@ export default function authRoutes(app) {
                 firstName,
                 lastName,
             });
+            // Retire the old token; the Keycloak sign-in carries over to the new session.
+            await deleteSessionByJti(req.user.jti).catch((err) =>
+                console.warn('[auth] Could not delete the replaced session:', err?.message));
             return res.json({ user: publicUser({ ...updatedUser, preferredName: preferredName || null }) });
         })
     );
 
     // ── Sign-in (Keycloak's sign-in page; the only way in) ──────────────────
-    // docs/redirect-login-and-sessions-design.md ("Login flow").
+    // docs/auth.md ("Sign-in and sign-out").
 
     const txCookieOptions = (maxAge) => ({
         httpOnly: true,
@@ -207,7 +206,9 @@ export default function authRoutes(app) {
         authenticateToken(req, res, (err) => {
             if (!err) return next();
             if (req.query.popup === '1') return sendPopupResult(res, { ok: false, code: 'login_expired' });
-            return next(err);
+            // Full page (popup blocked, continued in the tab): back to the page, which signs in again.
+            res.set('Cache-Control', 'no-store');
+            return res.redirect(302, withLoginError(req.query.returnTo, 'login_expired'));
         });
     }
 
@@ -221,6 +222,9 @@ export default function authRoutes(app) {
         const popup = req.query.popup === '1';
         const procedure = procedureIntentFromQuery(req.query);
         if (procedure) resolveProcedureRequest(procedure); // validate now, apply at the callback
+        // A session that ran out while its page was closed or asleep still has a live Keycloak
+        // sign-in until the next cleanup; end it first, so this sign-in asks for the password.
+        await endExpiredSessionsBeforeSignIn().catch((err) => console.warn('[auth] Expired session cleanup failed:', err?.message));
         let started;
         try {
             started = await beginLogin({
@@ -236,7 +240,7 @@ export default function authRoutes(app) {
             console.warn('[auth] Could not start sign-in:', err?.message);
             res.set('Cache-Control', 'no-store');
             if (popup) return sendPopupResult(res, { ok: false, code: 'login_unavailable' });
-            return res.redirect(302, '/?login_error=login_unavailable');
+            return res.redirect(302, withLoginError(req.query.returnTo, 'login_unavailable'));
         }
         dropOldSignIns(req, res);
         res.cookie(started.txCookieName, started.txCookie, txCookieOptions(started.txMaxAgeMs));
@@ -249,8 +253,10 @@ export default function authRoutes(app) {
         // This sign-in's own cookie (another tab may have its own sign-in in progress).
         const cookieName = txCookieName(req.query.state);
         const txCookie = cookieName ? req.cookies?.[cookieName] : undefined;
-        // Only to choose how to answer (page vs popup); completeLogin verifies the cookie.
-        const wantsPopup = jwtLib.decode(txCookie || '')?.popup === true;
+        // Only to choose how to answer (page vs popup, and which page on failure);
+        // completeLogin verifies the cookie, and the return path is relative-only.
+        const started = jwtLib.decode(txCookie || '') || {};
+        const wantsPopup = started.popup === true;
         if (cookieName) res.clearCookie(cookieName, txCookieOptions());
         res.set('Cache-Control', 'no-store');
         let result;
@@ -263,20 +269,27 @@ export default function authRoutes(app) {
             const code = err?.code && String(err.code).startsWith('login_') ? err.code : 'login_failed';
             console.warn(`[auth] Sign-in failed (${code}): ${err?.message}`);
             if (wantsPopup) return sendPopupResult(res, { ok: false, code });
-            return res.redirect(302, `/?login_error=${encodeURIComponent(code)}`);
+            return res.redirect(302, withLoginError(started.returnTo, code));
         }
 
-        // A password change keeps procedure mode if it was on: same person, same workstation.
-        const previous = result.action === 'password' ? currentCookieSessionProcedure(req) : null;
-        endCurrentCookieSession(req);
-        const procedureFields = procedure
-            ? { procedureUntil: procedure.procedureUntil, procedureOpenEnded: procedure.procedureOpenEnded }
-            : (previous || {});
-        issueAppSession(req, res, result.user, {
-            kcSid: result.kcSid,
-            idTokenEnc: encryptTokenPayload({ idToken: result.idToken }),
-            ...procedureFields,
-        });
+        try {
+            // A password change keeps procedure mode if it was on: same person, same workstation.
+            const previous = result.action === 'password' ? await currentCookieSessionProcedure(req) : null;
+            await endCurrentCookieSession(req);
+            const procedureFields = procedure
+                ? { procedureUntil: procedure.procedureUntil, procedureOpenEnded: procedure.procedureOpenEnded }
+                : (previous || {});
+            await issueAppSession(req, res, result.user, {
+                kcSid: result.kcSid,
+                idTokenEnc: encryptTokenPayload({ idToken: result.idToken }),
+                ...procedureFields,
+            });
+        } catch (err) {
+            // Session store unavailable: answer as for Keycloak being unreachable.
+            console.warn('[auth] Could not store the new session:', err?.message);
+            if (wantsPopup) return sendPopupResult(res, { ok: false, code: 'login_unavailable' });
+            return res.redirect(302, withLoginError(started.returnTo, 'login_unavailable'));
+        }
         if (result.action === 'password') {
             recordAuthEvent({ event: 'password_change', provider: 'keycloak-redirect', userId: result.user.id });
         }
@@ -291,20 +304,20 @@ export default function authRoutes(app) {
      * Real use reported by the page (keys, pointer, viewer interaction) — the only thing
      * that keeps a normal session from idling out. Background polling doesn't call this.
      */
-    app.post('/api/auth/activity', authenticateToken, (req, res) => {
-        touchSessionActivity(req.user.sessionId);
+    app.post('/api/auth/activity', authenticateToken, asyncHandler(async (req, res) => {
+        await touchSession(req.user.sessionId);
         res.set('Cache-Control', 'no-store');
         res.status(204).end();
-    });
+    }));
 
     /** End procedure mode: back to normal session rules (idle window restarts now). */
-    app.post('/api/auth/procedure-mode/end', requireAllowedWebOrigin, authenticateToken, (req, res) => {
+    app.post('/api/auth/procedure-mode/end', requireAllowedWebOrigin, authenticateToken, asyncHandler(async (req, res) => {
         if (req.user.procedureUntil) {
-            clearSessionProcedure(req.user.sessionId);
+            await clearSessionProcedure(req.user.sessionId);
             recordAuthEvent({ event: 'procedure_mode_end', provider: getAuthProviderName(), userId: req.user.id, detail: 'ended_by_user' });
         }
         res.json({ procedureMode: { active: false } });
-    });
+    }));
 
     /**
      * OIDC back-channel logout: Keycloak POSTs a signed logout_token when a Keycloak
@@ -325,8 +338,9 @@ export default function authRoutes(app) {
             // Keycloak sends sid (the client is configured to require it). A token with
             // only sub would mean "every session of this user"; we don't act on that
             // without a sid, since sessions from password login carry no sid.
-            const ended = claims.sid ? deleteSessionsByKcSid(claims.sid) : 0;
-            console.info(`[auth] Back-channel logout: ended ${ended} app session(s)`);
+            // null = store unavailable; held as pending (authMiddleware.js).
+            const ended = claims.sid ? await applyBackchannelLogout(claims.sid) : 0;
+            console.info(`[auth] Back-channel logout: ended ${ended ?? 'pending'} app session(s)`);
             // Re-check this account on its next request rather than up to 5 minutes later:
             // Keycloak's "log out user" sends one call but stamps notBefore for all sessions.
             if (claims.sub) forgetAccount(claims.sub);
@@ -339,22 +353,25 @@ export default function authRoutes(app) {
 
     /**
      * Logout. Also returns `logoutUrl` (Keycloak's end-session URL) so the browser ends
-     * the Keycloak sign-in too when the person signs out.
+     * the Keycloak sign-in too when the person signs out, and `logoutAsksFirst` when Keycloak
+     * will ask "Do you want to log out?" there (no ID token to send with it).
      */
     app.post('/api/auth/logout', requireAllowedWebOrigin, asyncHandler(async (req, res) => {
         const authHeader = req.headers['authorization'];
         const rawToken = (authHeader && authHeader.split(' ')[1]) || req.cookies?.token;
-        const jti = rawToken ? decodeToken(rawToken)?.jti : null;
-        const { idTokenEnc } = getSessionOidc(jti);
+        const claims = verifiedTokenClaims(rawToken);
+        const jti = claims?.jti;
+        // No stored ID token (store unavailable): Keycloak asks the person to confirm instead.
+        const { idTokenEnc } = await getSessionOidc(jti).catch(() => ({ idTokenEnc: null }));
         const idToken = idTokenEnc ? decryptTokenPayload(idTokenEnc)?.idToken : null;
         const logoutUrl = await buildLogoutUrl(idToken).catch((err) => {
             console.warn('[auth] Could not build Keycloak logout URL:', err?.message);
             return null;
         });
 
-        logoutCurrentSession(req, res);
-        recordAuthEvent({ event: 'logout', provider: getAuthProviderName(), req });
-        res.json({ message: 'Logout successful', ...(logoutUrl ? { logoutUrl } : {}) });
+        await logoutCurrentSession(req, res);
+        recordAuthEvent({ event: 'logout', provider: getAuthProviderName(), userId: claims?.userId ?? null });
+        res.json({ message: 'Logout successful', ...(logoutUrl ? { logoutUrl, logoutAsksFirst: !idToken } : {}) });
     }));
 
     /**
@@ -461,7 +478,7 @@ export default function authRoutes(app) {
         if (req.body?.shareNameInGroups !== undefined) patch.shareNameInGroups = req.body.shareNameInGroups === true;
         if (req.body?.activityFilters !== undefined) patch.activityFilters = req.body.activityFilters;
 
-        const { viewerModeChanged } = await import('../gpu/userPreferences.js');
+        const { viewerModeChanged } = await import('../services/userPreferences.js');
         const before = await getPreferencesByKcSub(kcSub);
         const preferences = await updatePreferencesByKcSub(kcSub, patch);
         if (viewerModeChanged(before, preferences)) {
@@ -515,12 +532,12 @@ export default function authRoutes(app) {
      * Logout all sessions (security feature)
      */
     app.post('/api/auth/logout-all', requireAllowedWebOrigin, authenticateToken, asyncHandler(async (req, res) => {
-        logoutAllSessions(req.user.id, res);
+        await logoutAllSessions(req.user, res);
         try {
-            const { cleanupLocalViewerSessionsForUser } = await import('../sessions/cleanup.js');
-            await cleanupLocalViewerSessionsForUser(req.user.id);
+            const { stopSlicerGuiSession } = await import('../slicerGui/sessionManager.js');
+            await stopSlicerGuiSession({ userId: String(req.user.id) });
         } catch (err) {
-            console.warn('Local viewer cleanup during logout-all:', err.message);
+            console.warn('Full Slicer cleanup during logout-all:', err.message);
         }
         recordAuthEvent({
             event: 'logout_all',

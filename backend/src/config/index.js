@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -20,15 +19,15 @@ function isWeakJwtSecret(secret) {
 
 /**
  * JWT signing secret. Production requires a strong JWT_SECRET (checked below).
- * Elsewhere, an unset or well-known default secret is replaced by a random one kept
- * next to the database, so a dev/demo server never signs tokens with a public value.
+ * Elsewhere, an unset or well-known default secret is replaced by a random one kept in the
+ * backend's data folder, so a dev/demo server never signs tokens with a public value.
  */
-function resolveJwtSecret(dbPath) {
+function resolveJwtSecret(dataDir) {
     const fromEnv = (process.env.JWT_SECRET || '').trim();
     if (process.env.NODE_ENV === 'production' || !isWeakJwtSecret(fromEnv)) {
         return fromEnv;
     }
-    const secretFile = path.join(path.dirname(dbPath), '.jwt-secret');
+    const secretFile = path.join(dataDir, '.jwt-secret');
     try {
         const saved = fs.readFileSync(secretFile, 'utf8').trim();
         if (saved.length >= 64) return saved;
@@ -44,7 +43,8 @@ function resolveJwtSecret(dbPath) {
     return generated;
 }
 
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '../../data/users.db');
+/** The backend's data folder (/app/data in the container, a named volume). */
+const DATA_DIR = path.join(__dirname, '../../data');
 
 /** Private repo of prebuilt SlicerWeb sites, one branch per channel (deploy/stable, deploy/latest). */
 const DEFAULT_SLICERWEB_REPO_URL = 'https://github.com/JolleyLab/SlicerHeartWebViewer-app.git';
@@ -70,28 +70,11 @@ const config = {
 
     // JWT Authentication
     jwt: {
-        secret: resolveJwtSecret(DB_PATH),
+        secret: resolveJwtSecret(DATA_DIR),
         // Normal sessions last at most SESSION_MAX_HOURS from sign-in (procedure-mode
         // sessions get their own lifetime). JWT_EXPIRES_IN is no longer used.
         expiresIn: `${Math.max(1, parseInt(process.env.SESSION_MAX_HOURS || '12', 10) || 12)}h`,
         algorithm: 'HS256'
-    },
-
-    // Database
-    database: {
-        path: DB_PATH
-    },
-
-    // Docker
-    docker: {
-        socketPath: os.platform() === 'win32'
-            ? '//./pipe/docker_engine'
-            : '/var/run/docker.sock'
-    },
-
-    // Trame viewer routing
-    trame: {
-        viewerPublicBaseUrl: (process.env.TRAME_VIEWER_PUBLIC_BASE_URL || '').trim()
     },
 
     // Object storage (S3-API compatible; not used until STORAGE_BACKEND=object is implemented)
@@ -120,7 +103,7 @@ const config = {
         /**
          * Absolute session lifetime from sign-in (re-enter the password after this).
          * 12 h / 30 min idle: OWASP Session Management, NIST SP 800-63B AAL2.
-         * docs/redirect-login-and-sessions-design.md ("Sessions").
+         * docs/auth.md ("Sessions").
          */
         sessionMaxHours: Math.max(1, parseInt(process.env.SESSION_MAX_HOURS || '12', 10) || 12),
     },
@@ -167,11 +150,6 @@ const config = {
         // Production: replace with a service account that has only manage-users permission.
         adminUser:     (process.env.KEYCLOAK_ADMIN_USER     || 'admin').trim(),
         adminPassword: (process.env.KEYCLOAK_ADMIN_PASSWORD || '').trim()
-    },
-
-    myFiles: {
-        // Set ENABLE_MY_FILES=true to show "My Files" in the sidebar nav (hidden by default).
-        enabled: process.env.ENABLE_MY_FILES === 'true'
     },
 
     /**
@@ -290,11 +268,8 @@ if (config.isProduction) {
     if (isWeakJwtSecret(config.jwt.secret)) {
         throw new Error('FATAL: Set a strong random JWT_SECRET in production (see .env.example)');
     }
-    if (!process.env.GPU_CREDENTIALS_KEY?.trim()) {
-        throw new Error('FATAL: GPU_CREDENTIALS_KEY must be set in production');
-    }
-    if (!process.env.TRAME_SYNC_TOKEN?.trim() || process.env.TRAME_SYNC_TOKEN === 'test-sync-token-local') {
-        throw new Error('FATAL: Set a strong TRAME_SYNC_TOKEN in production (not the compose default)');
+    if (!process.env.AUTH_TOKEN_KEY?.trim()) {
+        throw new Error('FATAL: AUTH_TOKEN_KEY must be set in production (bootstrap generates it)');
     }
     if (config.auth.provider === 'keycloak' && (!config.keycloak.url || !config.keycloak.clientSecret)) {
         throw new Error('FATAL: AUTH_PROVIDER=keycloak requires KEYCLOAK_URL and KEYCLOAK_CLIENT_SECRET');

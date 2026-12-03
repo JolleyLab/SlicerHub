@@ -3,6 +3,8 @@ import { API_URL } from '../config.js';
 import { loadAppFeatures, getAppFeatures } from '../services/features.js';
 import { authFormStyleText } from '../styles/auth-form-shared.js';
 import { t } from '../i18n/index.js';
+import { shouldRestartSignIn, lastSignInRestart, noteSignInRestart } from '../utils/loginRestart.js';
+import { isSignInPopup, dropInTabStep } from '../services/keycloakPopup.js';
 
 const loginExtras = css`
   .dev-banner {
@@ -47,7 +49,7 @@ const KNOWN_ERRORS = [
  * Keycloak's pages (styled as SlicerHub), so a signed-out visit goes straight there and
  * comes back to the same page. This card is shown only when there is something to say
  * first: a sign-in that failed, or procedure mode that ended.
- * docs/redirect-login-and-sessions-design.md ("Login flow").
+ * docs/auth.md ("Sign-in and sign-out").
  */
 export class LoginForm extends LitElement {
     static get styles() {
@@ -75,23 +77,47 @@ export class LoginForm extends LitElement {
 
     connectedCallback() {
         super.connectedCallback();
-        this._takeRedirectLoginError();
+        const code = this._takeRedirectLoginError();
+        // A step continued in this tab (keycloakPopup.js) failed; the sign-in that follows isn't it.
+        if (code) dropInTabStep();
+        // A failed sign-in in a popup: let the page that opened it decide (try again there).
+        if (code && isSignInPopup()) {
+            this._reportToOpener(code);
+            return;
+        }
+        // A sign-in that outlived the app's record of it (utils/loginRestart.js): start a
+        // fresh one once; Keycloak usually completes it without asking again.
+        if (shouldRestartSignIn(code, { lastRestartAt: lastSignInRestart() }) && noteSignInRestart()) {
+            this.error = '';
+            this.startRedirectLogin();
+            return;
+        }
         // Nothing to tell them: go straight to Keycloak's sign-in page.
         if (!this.error) this.startRedirectLogin();
         else this._loadAuthConfig();
     }
 
+    _reportToOpener(code) {
+        try {
+            window.opener.postMessage({ type: 'slicerhub:signed-in', ok: false, code }, window.location.origin);
+        } catch {
+            // opener gone or from another origin: just close
+        }
+        window.close();
+    }
+
     /**
      * A failed sign-in lands on /?login_error=<code>; a sign-out the person didn't choose
-     * (procedure mode ran out) leaves a note. Show it once, then drop it.
+     * (procedure mode ran out) leaves a note. Show it once, then drop it. Returns the code.
      */
     _takeRedirectLoginError() {
         const url = new URL(window.location.href);
         const code = url.searchParams.get('login_error') || takeSignOutReason();
-        if (!code) return;
+        if (!code) return null;
         this.error = t(`auth.login.redirectErrors.${KNOWN_ERRORS.includes(code) ? code : 'login_failed'}`);
         url.searchParams.delete('login_error');
         history.replaceState(null, '', `${url.pathname}${url.searchParams.toString() ? `?${url.searchParams}` : ''}${url.hash}`);
+        return code;
     }
 
     /** Go to Keycloak's sign-in page; come back to the current page afterwards. */

@@ -1,6 +1,6 @@
 /**
  * Procedure mode: keep a theatre workstation signed in for a long case.
- * docs/redirect-login-and-sessions-design.md ("Procedure mode").
+ * docs/auth.md ("Procedure mode").
  *
  *   - started by the signed-in user, with a fresh password and an acknowledgment
  *     every time;

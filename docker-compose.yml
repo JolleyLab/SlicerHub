@@ -1,65 +1,4 @@
 services:
-  # Session image: same TRAME_IMAGE for build tag and for trame-service (avoids remote "wrong image" drift).
-  # Override in `.env`, e.g. TRAME_IMAGE=slicer-web-trame:dev-savebtn then: docker compose build trame-job
-  trame-job:
-    build:
-      context: ./trame-server
-      # Optional corporate CA certs (see certs/README.md)
-      additional_contexts:
-        certs: ./certs
-    image: ${TRAME_IMAGE:-slicer-web-trame:local}
-    container_name: trame-job
-    environment:
-      VTK_DEFAULT_OPENGL_WINDOW: vtkEGLRenderWindow
-      VTK_USE_X: "0"
-      DISPLAY: ""
-    networks:
-      - trame-net
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [ gpu ]
-    runtime: nvidia
-
-  # Trame session manager service
-  trame-service:
-    build:
-      context: ./trame-service
-      # Optional corporate CA certs (see certs/README.md)
-      additional_contexts:
-        certs: ./certs
-    container_name: trame-service
-    ports:
-      # Localhost only — demo users reach the app via nginx:8000, not these ports.
-      - "127.0.0.1:8090:8090"
-      # Viewer ports 9000-9009 are published by per-session containers (docker runtime)
-      # or by the process-mode trame-service container (see scripts/local preflight).
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - .:/workspace
-      - ./trame-service:/app
-    environment:
-      - USE_GPU=true
-      # Local stack: always docker (spawns slicer-web-trame session containers).
-      # Process mode is for Vast GPU nodes only — not the slim trame-service image.
-      - TRAME_SESSION_RUNTIME=docker
-      # Sliding lease: renewed by browser heartbeat + Trame API activity (default 1800s if unset).
-      - SESSION_TTL_SECONDS=${SESSION_TTL_SECONDS:-1800}
-      # Hard stop after this many seconds from session start even with heartbeats (0 = off).
-      - MAX_SESSION_WALL_SECONDS=${MAX_SESSION_WALL_SECONDS:-28800}
-      - PRUNE_EXITED_INTERVAL_SECONDS=${PRUNE_EXITED_INTERVAL_SECONDS:-300}
-      - WORKSPACE_ROOT=/workspace
-      # Host repo path for nested `docker run -v` (required on Windows Docker Desktop).
-      - HOST_WORKSPACE_ROOT=${HOST_WORKSPACE_ROOT:-${PWD}}
-      - TRAME_IMAGE=${TRAME_IMAGE:-slicer-web-trame:local}
-      # Local dev / smoke-gpu-sync.ps1 (per-instance token used on Vast)
-      - TRAME_SYNC_TOKEN=${TRAME_SYNC_TOKEN:-test-sync-token-local}
-    networks:
-      - trame-net
-
   # Backend API
   backend:
     build:
@@ -78,7 +17,6 @@ services:
       # Named volume so npm deps persist and can be refreshed (anonymous volumes go stale after package.json changes)
       - backend-node-modules:/app/node_modules
       - slicer-backend-data:/app/data
-      - ./backend/data:/app/data-seed:ro
       - ./data/slicer-gui:/app/data/slicer-gui
       - ./data/slicer-addons:/app/data/slicer-addons
       # What Full Slicer seats load before the first add-ons sync (services/viewerCapabilities.js).
@@ -96,39 +34,14 @@ services:
     environment:
       # Taken from .env so NODE_ENV=production there turns on the production safety checks.
       - NODE_ENV=${NODE_ENV:-development}
-      - DB_PATH=/app/data/users.db
-      - DB_SAVE_DIRECT=true
       # No fallback: when unset outside production the backend generates a random
       # secret and keeps it in /app/data (see backend/src/config/index.js).
       - JWT_SECRET=${JWT_SECRET:-}
-      - GPU_CREDENTIALS_KEY=${GPU_CREDENTIALS_KEY:-}
-      - WORKSPACE_ROOT=/workspace
-      - TRAME_SERVICE_URL=${TRAME_SERVICE_URL:-http://trame-service:8090}
-      - TRAME_VIEWER_PUBLIC_BASE_URL=${TRAME_VIEWER_PUBLIC_BASE_URL:-}
-      - TRAME_SESSION_RUNTIME=docker
-      - VAST_GPU_IMAGE=${VAST_GPU_IMAGE:-}
-      - VAST_GPU_NAME=${VAST_GPU_NAME:-RTX_4090}
-      - VAST_MIN_CUDA=${VAST_MIN_CUDA:-}
-      - VAST_OFFER_TYPE=${VAST_OFFER_TYPE:-}
-      - VAST_SEARCH_JSON=${VAST_SEARCH_JSON:-}
-      - VAST_MAX_DPH=${VAST_MAX_DPH:-2.0}
-      - VAST_MIN_DISK_GB=${VAST_MIN_DISK_GB:-40}
-      - VAST_INSTANCE_LABEL=${VAST_INSTANCE_LABEL:-slicer-web-gpu}
-      - VAST_OPEN_PORTS=${VAST_OPEN_PORTS:--p 8090:8090 -p 80:80}
-      - VAST_RUNTYPE=${VAST_RUNTYPE:-args}
-      - GPU_BILLING_IDLE_MINUTES=${GPU_BILLING_IDLE_MINUTES:-60}
-      - GPU_BILLING_MAX_WALL_MINUTES=${GPU_BILLING_MAX_WALL_MINUTES:-480}
-      - GPU_VIEWER_SESSION_TTL_SECONDS=${GPU_VIEWER_SESSION_TTL_SECONDS:-1800}
-      - GPU_VIEWER_LEAVE_GRACE_MINUTES=${GPU_VIEWER_LEAVE_GRACE_MINUTES:-10}
-      - SESSION_TTL_SECONDS=${SESSION_TTL_SECONDS:-1800}
-      - GPU_PRESTAGE_MAX_FILES=${GPU_PRESTAGE_MAX_FILES:-3}
-      - GPU_PRESTAGE_MAX_MB=${GPU_PRESTAGE_MAX_MB:-500}
-      - GPU_PRESTAGE_MAX_FILE_MB=${GPU_PRESTAGE_MAX_FILE_MB:-1024}
       # Host repo path for nested `docker run -v` (Windows Docker Desktop / DinD binds).
       - HOST_WORKSPACE_ROOT=${HOST_WORKSPACE_ROOT:-${PWD}}
       - SLICER_GUI_IMAGE=${SLICER_GUI_IMAGE:-slicer-web-slicer-gui:local}
       # Seats get their own network (shared only with nginx + backend) so a seat's Slicer
-      # Python console cannot reach trame-service (docker.sock), the databases or Redis.
+      # Python console cannot reach the other services, the databases or Redis.
       - SLICER_GUI_NETWORK=${SLICER_GUI_NETWORK:-slicer-seat-net}
       # Dev only: bind-mount host launch-slicer.sh / slicer_session.py into seats.
       # Leave off in production — Linux host scripts are often non-executable (exit 126).
@@ -162,8 +75,11 @@ services:
       - CASE_INVITE_TTL_DAYS=${CASE_INVITE_TTL_DAYS:-7}
       # SlicerWeb deploy key (SSH). Set to /run/secrets/slicerweb/slicerweb-deploy-key when key is placed in .secrets/.
       - SLICERWEB_DEPLOY_KEY_PATH=${SLICERWEB_DEPLOY_KEY_PATH:-}
+      # In .env, SLICERWEB_*_DIR are host folders (mounted above); env_file would also hand them to
+      # the backend, which would then write outside the mounts. Pin the backend to the mount points.
+      - SLICERWEB_STABLE_DIR=/app/data/slicerweb-stable
+      - SLICERWEB_LATEST_DIR=/app/data/slicerweb-latest
     depends_on:
-      - trame-job
       - mailpit
     networks:
       - trame-net
@@ -214,7 +130,6 @@ services:
     depends_on:
       - backend
       - frontend
-      - trame-job
     networks:
       - trame-net
       - slicer-seat-net
@@ -245,9 +160,8 @@ services:
     container_name: keycloak
     # start-dev locally; set KEYCLOAK_START_COMMAND=start in production .env
     # (production mode: strict hostname, caching, no dev defaults).
-    command: >
-      ${KEYCLOAK_START_COMMAND:-start-dev}
-      --import-realm
+    # The realm is created and updated by scripts/setup-keycloak.mjs (docs/auth.md).
+    command: ${KEYCLOAK_START_COMMAND:-start-dev}
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
@@ -267,9 +181,6 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
     volumes:
-      # Realm JSON exported here is auto-imported on first start.
-      # Export: scripts/export-keycloak-realm.sh  (see keycloak/README.md)
-      - ./keycloak/realms:/opt/keycloak/data/import:ro
       # SlicerHub sign-in page theme (selected by scripts/setup-keycloak.mjs).
       # start-dev reloads theme edits live; production mode needs a restart.
       - ./keycloak/themes/slicerhub:/opt/keycloak/themes/slicerhub:ro
