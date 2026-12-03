@@ -10,18 +10,22 @@
  */
 
 const MESSAGE_TYPE = 'slicerhub:signed-in';
-/** Window name of the sign-in popup. */
+/**
+ * Start of the sign-in popup's window name. Each popup gets its own name (this plus a random
+ * part): window.open with a name already in use loads into that window instead, which could be
+ * an earlier popup the browser kept as a tab.
+ */
 export const SIGN_IN_POPUP_NAME = 'slicerhub-signin';
 
 /**
- * True in the sign-in popup: the window has its name, or was opened by a SlicerHub page
+ * True in the sign-in popup: the window has a popup name, or was opened by a SlicerHub page
  * (same origin; some browsers clear a window's name after a cross-site hop, e.g. a hospital
  * sign-in). Not for a SlicerHub tab opened by another site, which keeps its own page.
  * Nothing else in the app opens a same-origin window with window.open (target="_blank" links
  * have no opener); one that did would close itself on a failed sign-in, so check this first.
  */
 export function isSignInPopup(win = window) {
-    if (win.name === SIGN_IN_POPUP_NAME) return true;
+    if (String(win.name || '').startsWith(SIGN_IN_POPUP_NAME)) return true;
     try {
         return Boolean(win.opener) && win.opener.location.origin === win.location.origin;
     } catch {
@@ -32,16 +36,34 @@ export function isSignInPopup(win = window) {
 /** Closed this soon after opening without an answer: a blocker shut it, not a person. */
 const QUICK_CLOSE_MS = 1500;
 
+/** The popup being waited for: { popup, finish }, or null. */
+let current = null;
+
+/** Bring the sign-in popup to the front: it can open behind other windows. */
+export function showSignInPopup() {
+    try { current?.popup.focus(); } catch { /* already gone: the closed check answers */ }
+}
+
+/** Stop waiting: close the popup; openKeycloakPopup resolves as closed. */
+export function cancelSignInPopup() {
+    if (!current) return;
+    try { current.popup.close(); } catch { /* already gone */ }
+    current.finish({ ok: false, code: 'popup_closed' });
+}
+
 /**
  * @param {Record<string,string>} params extra query for /api/auth/login/start
  *   (e.g. { action: 'password' } or { procedure: '8', ack: '1' })
  * @returns {Promise<{ ok: boolean, code: string|null }>} resolves when the popup answers or
  *   is closed (code 'popup_closed'), or straight away when it's blocked (code 'popup_blocked').
+ *   Opening another popup closes the one before (it resolves as closed).
  */
 export function openKeycloakPopup(params = {}) {
+    cancelSignInPopup();
     const query = new URLSearchParams({ popup: '1', returnTo: '/', ...params });
+    const name = `${SIGN_IN_POPUP_NAME}-${Math.random().toString(36).slice(2, 10)}`;
     const openedAt = Date.now();
-    const popup = window.open(`/api/auth/login/start?${query}`, SIGN_IN_POPUP_NAME, 'popup,width=480,height=720');
+    const popup = window.open(`/api/auth/login/start?${query}`, name, 'popup,width=480,height=720');
     if (!popup) return Promise.resolve({ ok: false, code: 'popup_blocked' });
 
     return new Promise((resolve) => {
@@ -49,10 +71,13 @@ export function openKeycloakPopup(params = {}) {
         const finish = (result) => {
             if (settled) return;
             settled = true;
+            if (current?.popup === popup) current = null;
             window.removeEventListener('message', onMessage);
             clearInterval(closedPoll);
             resolve(result);
         };
+        current = { popup, finish };
+        showSignInPopup();
         const onMessage = (event) => {
             if (event.origin !== window.location.origin || event.data?.type !== MESSAGE_TYPE) return;
             finish({ ok: event.data.ok === true, code: event.data.code || null });

@@ -16,7 +16,7 @@ export default {
         needAck: 'Please tick the box to confirm.',
         confirmWithSignIn: 'Next, confirm with your password in the sign-in window.',
         start: 'Start procedure mode',
-        starting: 'Starting...',
+        starting: "Confirm in the sign-in window. If you can't see it, it may be behind other windows.",
         cancel: 'Cancel',
         failed: "Couldn't start procedure mode. Please try again.",
         wrongAccount: 'A different account signed in. Procedure mode can only be started by the person signed in here.',
@@ -97,7 +97,8 @@ export default {
             popupBlocked: 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again, or continue in this tab.',
             continueInTab: 'Continue in this tab',
             continueInTabUnsaved: 'Continuing in this tab reloads the page, so unsaved changes here will be lost.',
-            waitingForPopup: 'Waiting for sign-in window...'
+            waitingForPopup: "Finish signing in in the sign-in window. If you can't see it, it may be behind other windows.",
+            showPopup: 'Show sign-in window'
         },
         signingOut: 'Signing out...',
         pending: {
@@ -123,7 +124,8 @@ export default {
         },
         changePassword: {
             settingsTitle: 'Change password',
-            waiting: 'Waiting for the password window...',
+            waiting: "Finish in the password window. If you can't see it, it may be behind other windows.",
+            showPopup: 'Show password window',
             changed: 'Password changed.',
             notChanged: 'Password not changed.',
             wrongAccount: 'That window was signed in to a different account, so your password was not changed.',

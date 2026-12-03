@@ -8,8 +8,8 @@ import { isSignInPopup, SIGN_IN_POPUP_NAME } from '../../../dev/services/keycloa
 const page = (origin) => ({ location: { origin } });
 const crossOrigin = { get location() { throw new Error('cross-origin'); } };
 
-test('the window with the popup\'s name is the sign-in popup', () => {
-    assert.equal(isSignInPopup({ name: SIGN_IN_POPUP_NAME, opener: null, ...page('https://hub') }), true);
+test('a window with a popup name is the sign-in popup', () => {
+    assert.equal(isSignInPopup({ name: `${SIGN_IN_POPUP_NAME}-k3x9`, opener: null, ...page('https://hub') }), true);
 });
 
 test('a window opened by a SlicerHub page is the popup even if its name was cleared (cross-site hop)', () => {
@@ -23,7 +23,9 @@ test('a SlicerHub tab opened by another site, or not opened by a script, is not'
 });
 
 // ── Blocked popups and "Continue in this tab" ──────────────────────────────
-const { openKeycloakPopup, takeInTabResult, dropInTabStep } = await import('../../../dev/services/keycloakPopup.js');
+const {
+    openKeycloakPopup, takeInTabResult, dropInTabStep, showSignInPopup, cancelSignInPopup,
+} = await import('../../../dev/services/keycloakPopup.js');
 
 /** Stand-in for the browser's window (Node has none) for the length of one test. */
 function useWindow(t, win) {
@@ -31,14 +33,66 @@ function useWindow(t, win) {
     t.after(() => { delete globalThis.window; });
 }
 
+/** `openResult`: what window.open returns, or a function of the window name. */
 function fakeWindow(openResult) {
-    return {
-        open: () => openResult,
+    const win = {
+        names: [],
+        open: (_url, name) => {
+            win.names.push(name);
+            return typeof openResult === 'function' ? openResult(name) : openResult;
+        },
         addEventListener() {},
         removeEventListener() {},
         location: { origin: 'https://hub' },
     };
+    return win;
 }
+
+/** A popup that records being focused and closed. */
+function fakePopup() {
+    const popup = { closed: false, focused: 0, focus() { popup.focused += 1; }, close() { popup.closed = true; } };
+    return popup;
+}
+
+test('each popup gets its own name, so it never loads into an existing window', (t) => {
+    const win = fakeWindow(() => fakePopup());
+    useWindow(t, win);
+    openKeycloakPopup();
+    openKeycloakPopup();
+    cancelSignInPopup();
+    assert.equal(win.names.length, 2);
+    assert.ok(win.names.every((n) => n.startsWith(`${SIGN_IN_POPUP_NAME}-`)));
+    assert.notEqual(win.names[0], win.names[1]);
+});
+
+test('the popup is brought to the front when it opens, and again on request', (t) => {
+    const popup = fakePopup();
+    useWindow(t, fakeWindow(popup));
+    openKeycloakPopup();
+    assert.equal(popup.focused, 1);
+    showSignInPopup();
+    assert.equal(popup.focused, 2);
+    cancelSignInPopup();
+});
+
+test('cancelling closes the popup and stops waiting', async (t) => {
+    const popup = fakePopup();
+    useWindow(t, fakeWindow(popup));
+    const result = openKeycloakPopup();
+    cancelSignInPopup();
+    assert.equal(popup.closed, true);
+    assert.deepEqual(await result, { ok: false, code: 'popup_closed' });
+});
+
+test('opening another popup closes the one before', async (t) => {
+    const popups = [];
+    useWindow(t, fakeWindow(() => { const p = fakePopup(); popups.push(p); return p; }));
+    const first = openKeycloakPopup();
+    openKeycloakPopup();
+    assert.equal(popups[0].closed, true);
+    assert.deepEqual(await first, { ok: false, code: 'popup_closed' });
+    cancelSignInPopup();
+});
 
 test('a popup the browser refuses is reported as blocked (so the page can offer this tab)', async (t) => {
     useWindow(t, fakeWindow(null));

@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit-element';
 import { authFormSharedStyles } from '../styles/auth-form-shared.js';
 import { t } from '../i18n/index.js';
-import { openKeycloakPopup, continueInThisTab } from '../services/keycloakPopup.js';
+import { openKeycloakPopup, continueInThisTab, showSignInPopup, cancelSignInPopup } from '../services/keycloakPopup.js';
 
 /**
  * Start procedure mode: keeps this workstation signed in for a long case.
@@ -147,7 +147,8 @@ export class ProcedureModeDialog extends LitElement {
     render() {
         const hourOptions = Array.from({ length: this.maxHours }, (_, i) => i + 1);
         return html`
-            <dialog aria-labelledby="pm-title" aria-describedby="pm-intro">
+            <dialog aria-labelledby="pm-title" aria-describedby="pm-intro"
+                @close=${() => { if (this._busy) cancelSignInPopup(); }}>
                 <form class="auth-card" @submit=${this._submit}>
                     <h2 id="pm-title">${t('procedureMode.title')}</h2>
                     <p id="pm-intro">${t('procedureMode.intro')}</p>
@@ -182,13 +183,13 @@ export class ProcedureModeDialog extends LitElement {
                         <span>${t('procedureMode.ack', { time: this._endsAt() })}</span>
                     </label>
 
-                    <p>${t('procedureMode.confirmWithSignIn')}</p>
+                    <p role="status">${this._busy ? t('procedureMode.starting') : t('procedureMode.confirmWithSignIn')}</p>
 
                     <div class="actions">
                         <button class="secondary" type="button" @click=${() => this.close()}>${t('procedureMode.cancel')}</button>
-                        <button class="primary" type="submit" ?disabled=${this._busy}>
-                            ${this._busy ? t('procedureMode.starting') : t('procedureMode.start')}
-                        </button>
+                        ${this._busy
+                            ? html`<button class="primary" type="button" @click=${showSignInPopup}>${t('auth.reauth.showPopup')}</button>`
+                            : html`<button class="primary" type="submit">${t('procedureMode.start')}</button>`}
                     </div>
                 </form>
             </dialog>

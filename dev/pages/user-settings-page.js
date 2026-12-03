@@ -5,7 +5,7 @@ import { API_URL } from '../config.js';
 import { t } from '../i18n/index.js';
 import '../components/page-layout-template.js';
 import '../components/theme-toggle.js';
-import { openKeycloakPopup, continueInThisTab, takeInTabResult } from '../services/keycloakPopup.js';
+import { openKeycloakPopup, continueInThisTab, takeInTabResult, showSignInPopup } from '../services/keycloakPopup.js';
 import '../components/local-slicer-viewer-options.js';
 import '../components/home-layout-settings.js';
 import '../components/page-content-message.js';
@@ -569,12 +569,11 @@ export class UserSettingsPage extends LitElement {
                                 <h2 class="section-title">${t('settings.security')}</h2>
                                 <p class="section-description">${t('settings.securityHint')}</p>
                                 <button type="button" class="btn-save-profile"
-                                    ?disabled=${this._passwordBusy}
-                                    @click=${() => this._changePassword()}>
-                                    ${this._passwordBusy ? t('auth.changePassword.waiting') : t('auth.changePassword.settingsTitle')}
+                                    @click=${() => (this._passwordBusy ? showSignInPopup() : this._changePassword())}>
+                                    ${this._passwordBusy ? t('auth.changePassword.showPopup') : t('auth.changePassword.settingsTitle')}
                                 </button>
                                 <span class="save-status" data-state=${this._passwordStatus?.state || ''} aria-live="polite">
-                                    ${this._passwordStatus?.text || ''}
+                                    ${this._passwordBusy ? t('auth.changePassword.waiting') : this._passwordStatus?.text || ''}
                                 </span>
                                 ${this._passwordStatus?.blocked ? html`
                                     <button type="button" class="btn-save-profile"
