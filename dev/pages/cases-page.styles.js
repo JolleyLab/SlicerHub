@@ -428,8 +428,11 @@ export const casesPageStyles = css`
         position: absolute;
         inset: 0;
         display: flex;
-        align-items: center;
+        /* Top-aligned so the viewer's own centred loading screen shows through below the text. */
+        align-items: flex-start;
         justify-content: center;
+        padding-top: 12vh;
+        box-sizing: border-box;
         background: color-mix(in srgb, var(--color-background) 80%, transparent);
         pointer-events: none;
     }
@@ -437,8 +440,10 @@ export const casesPageStyles = css`
     .viewer-loading {
         text-align: center;
         padding: 16px;
-        color: var(--color-text-secondary);
-        font-size: 0.9rem;
+        color: var(--color-text-primary);
+        font-size: 1.25rem;
+        font-weight: 500;
+        overflow-wrap: anywhere;
     }
 
     .toast {
