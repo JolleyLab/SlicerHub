@@ -373,12 +373,12 @@ function groupWithMixedMembers() {
     kc.usersBySub['kc-private'] = { firstName: 'Pat', lastName: 'Private', email: 'pat@x.org' };
 }
 
-test('a case admin sees only group managers, org/site admins and members who share their name — never emails', async () => {
+test('a case admin sees only group managers, org/site admins and members findable by name — never emails', async () => {
     payloadClient = fakePayload({
         cases: [makeCase()],
         'user-preferences': [
-            { id: 1, keycloak_sub: 'kc-sharer', share_name_in_groups: true },
-            { id: 2, keycloak_sub: 'kc-private', share_name_in_groups: false },
+            { id: 1, keycloak_sub: 'kc-sharer', findable_by_name: true },
+            { id: 2, keycloak_sub: 'kc-private', findable_by_name: false },
         ]
     });
     groupWithMixedMembers();
@@ -391,6 +391,20 @@ test('a case admin sees only group managers, org/site admins and members who sha
     ]);
     assert.equal(group.hiddenMemberCount, 1);
     assert.equal(group.memberCount, 4);
+});
+
+test('a group member who never saved preferences is findable by default, so a case admin sees their name', async () => {
+    payloadClient = fakePayload({
+        cases: [makeCase()],
+        'user-preferences': [{ id: 2, keycloak_sub: 'kc-private', findable_by_name: false }],
+    });
+    groupWithMixedMembers();
+    groups['g1'].members.push({ kcSub: 'kc-newcomer' });
+    kc.usersBySub['kc-newcomer'] = { firstName: 'Nia', lastName: 'New', email: 'nia@x.org' };
+    const res = await call('GET', '/api/cases/1/collaborators', { user: ADMIN_USER });
+    const group = res.body.collaborators.find((c) => c.type === 'group');
+    assert.deepEqual(group.members.map((m) => m.id), ['kc-manager', 'kc-orgadmin', 'kc-sharer', 'kc-newcomer']);
+    assert.equal(group.hiddenMemberCount, 1);
 });
 
 test('an org admin sees no case they are not in', async () => {
@@ -631,7 +645,8 @@ test('approving a group invite whose group was deleted deletes the request inste
 test('pending-approval includes the current members of a proposed group', async () => {
     payloadClient = fakePayload({
         cases: [makeCase()],
-        'case-invites': [{ id: 1, case: '1', status: 'pending_approval', kind: 'group', group_id: 'g1', role: 'collaborator' }]
+        'case-invites': [{ id: 1, case: '1', status: 'pending_approval', kind: 'group', group_id: 'g1', role: 'collaborator' }],
+        'user-preferences': [{ id: 1, keycloak_sub: 'kc-m2', findable_by_name: false }],
     });
     groups['g1'] = { id: 'g1', name: 'Radiology Team', members: [{ kcSub: 'kc-m1', canManageGroup: true }, { kcSub: 'kc-m2' }] };
     kc.usersBySub['kc-m1'] = { firstName: 'Ada', lastName: 'Lee' };
