@@ -120,8 +120,11 @@ export const appShellStyles = css`
         margin-top: 8px;
     }
 
-    /* Procedure mode: always visible while on (text 9.4:1 light / 9.8:1 dark on primary). */
+    /* Procedure mode: the banner (primary, text 9.4:1 light / 9.8:1 dark) or the collapsed
+       tab (theme.js) is always visible while on. .soon and .ending swap the --procedure-* colours. */
     .procedure-banner {
+        --procedure-background: var(--color-primary);
+        --procedure-text: var(--color-on-primary);
         position: sticky;
         top: 0;
         z-index: 1000;
@@ -131,25 +134,95 @@ export const appShellStyles = css`
         justify-content: center;
         gap: 8px 16px;
         padding: 8px 16px;
-        background: var(--color-primary);
-        color: var(--color-on-primary);
+        background: var(--procedure-background);
+        color: var(--procedure-text);
         font-weight: 500;
         font-size: 0.95rem;
     }
+    .procedure-banner.soon,
+    .procedure-tab.soon {
+        --procedure-background: var(--color-procedure-soon);
+        --procedure-text: var(--color-on-procedure-soon);
+        --procedure-border: var(--color-procedure-soon-border);
+    }
+    .procedure-banner.ending,
+    .procedure-tab.ending {
+        --procedure-background: var(--color-procedure-ending);
+        --procedure-text: var(--color-on-procedure-ending);
+        --procedure-border: var(--color-procedure-ending-border);
+    }
     .procedure-banner button {
         background: transparent;
-        color: var(--color-on-primary);
-        border: 1px solid var(--color-on-primary);
+        color: var(--procedure-text);
+        border: 1px solid var(--procedure-text);
         border-radius: var(--radius-sm, 4px);
         padding: 4px 12px;
         font: inherit;
         cursor: pointer;
     }
     .procedure-banner button:hover {
-        background: color-mix(in srgb, var(--color-on-primary) 15%, transparent);
+        background: color-mix(in srgb, var(--procedure-text) 15%, transparent);
     }
     .procedure-banner button:focus-visible {
-        outline: 3px solid var(--color-on-primary);
+        outline: 3px solid var(--procedure-text);
         outline-offset: 2px;
+    }
+    /* Focused by script when opened from the tab; ring inside, as it spans the full width. */
+    .procedure-banner:focus {
+        outline: none;
+    }
+    .procedure-banner:focus-visible {
+        outline: 3px solid var(--procedure-text);
+        outline-offset: -5px;
+    }
+    .procedure-banner .procedure-banner-collapse {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border-color: transparent;
+    }
+    .procedure-banner svg,
+    .procedure-tab svg {
+        width: 1.1em;
+        height: 1.1em;
+        flex-shrink: 0;
+    }
+    .procedure-banner-collapse svg {
+        transform: rotate(180deg);
+    }
+    /* Collapsed: a small tab hanging from the top edge, out of the page flow. */
+    .procedure-tab {
+        --procedure-background: var(--color-procedure-tab);
+        --procedure-text: var(--color-on-procedure-tab);
+        --procedure-border: var(--color-procedure-tab-border);
+        position: fixed;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 1000;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 24px;
+        padding: 2px 8px 2px 12px;
+        border: 1px solid var(--procedure-border);
+        border-top: none;
+        border-radius: 0 0 var(--radius-sm, 4px) var(--radius-sm, 4px);
+        background: var(--procedure-background);
+        color: var(--procedure-text);
+        font: inherit;
+        font-size: 0.8rem;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+        box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+    }
+    .procedure-tab:hover {
+        background: color-mix(in srgb, var(--procedure-background) 90%, #000);
+    }
+    /* Ring drawn inside the tab: around it would sit on the nav bar or the page, which differ. */
+    .procedure-tab:focus-visible {
+        outline: 2px solid var(--procedure-text);
+        outline-offset: -4px;
     }
 `;
