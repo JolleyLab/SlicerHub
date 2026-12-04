@@ -149,6 +149,19 @@ export function kcDisplayName(user, fallback = '') {
     return user.preferredName || full || user.username || user.email || fallback;
 }
 
+/** { id, email, firstName, lastName, username, preferredName, displayName } from a KC user representation. */
+function shapeUser(user) {
+    const shaped = {
+        id:            user.id,
+        email:         user.email     || '',
+        firstName:     user.firstName || '',
+        lastName:      user.lastName  || '',
+        username:      user.username  || '',
+        preferredName: user.attributes?.preferredName?.[0] || '',
+    };
+    return { ...shaped, displayName: kcDisplayName(shaped) };
+}
+
 /**
  * Find a Keycloak user by exact email address.
  * Returns { id, email, firstName, lastName, username, preferredName, displayName } or null.
@@ -158,16 +171,26 @@ export async function findUserByEmail(email) {
         `/users?email=${encodeURIComponent(email)}&exact=true`
     );
     const user = results?.find(u => u.email?.toLowerCase() === email.toLowerCase());
-    if (!user) return null;
-    const shaped = {
-        id:           user.id,
-        email:        user.email,
-        firstName:    user.firstName || '',
-        lastName:     user.lastName  || '',
-        username:     user.username  || '',
-        preferredName: user.attributes?.preferredName?.[0] || '',
-    };
-    return { ...shaped, displayName: kcDisplayName(shaped) };
+    return user ? shapeUser(user) : null;
+}
+
+/**
+ * Enabled users whose first or last name contains `part` (Keycloak's match: anywhere in the
+ * name, any case). Never matches on email or username, so callers can't find people by a
+ * fragment of their address. Callers apply their own, stricter matching.
+ * `truncated`: a query returned `max` users, so there may be more than were returned.
+ */
+export async function findUsersByNamePart(part, max = 50) {
+    const q = encodeURIComponent(part);
+    const pages = await Promise.all(['firstName', 'lastName'].map((field) =>
+        keycloakGet(`/users?${field}=${q}&enabled=true&max=${max}`)));
+    const byId = new Map();
+    for (const page of pages) {
+        for (const u of Array.isArray(page) ? page : []) {
+            if (u?.id && !String(u.username || '').startsWith('service-account-')) byId.set(u.id, shapeUser(u));
+        }
+    }
+    return { users: [...byId.values()], truncated: pages.some((p) => Array.isArray(p) && p.length >= max) };
 }
 
 /**
@@ -210,16 +233,7 @@ export async function getUserAccountState(keycloakUserId) {
 export async function getKeycloakUser(keycloakUserId) {
     try {
         const user = await keycloakGet(`/users/${encodeURIComponent(keycloakUserId)}`);
-        if (!user) return null;
-        const shaped = {
-            id:            user.id,
-            email:         user.email,
-            firstName:     user.firstName || '',
-            lastName:      user.lastName  || '',
-            username:      user.username  || '',
-            preferredName: user.attributes?.preferredName?.[0] || '',
-        };
-        return { ...shaped, displayName: kcDisplayName(shaped) };
+        return user ? shapeUser(user) : null;
     } catch {
         return null;
     }
@@ -387,17 +401,7 @@ export async function getUsersWithRealmRole(roleName) {
             `/roles/${encodeURIComponent(roleName)}/users?max=500`
         );
         console.log(`[keycloakAdmin] getUsersWithRealmRole(${roleName}): ${Array.isArray(users) ? users.length : 0} user(s)`);
-        return (Array.isArray(users) ? users : []).map(u => {
-            const shaped = {
-                id:            u.id,
-                email:         u.email        || '',
-                firstName:     u.firstName    || '',
-                lastName:      u.lastName     || '',
-                username:      u.username     || '',
-                preferredName: u.attributes?.preferredName?.[0] || '',
-            };
-            return { ...shaped, displayName: kcDisplayName(shaped) };
-        });
+        return (Array.isArray(users) ? users : []).map(shapeUser);
     } catch (err) {
         console.warn(`[keycloakAdmin] getUsersWithRealmRole(${roleName}) failed:`, err?.message);
         return [];

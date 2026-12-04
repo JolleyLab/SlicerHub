@@ -36,6 +36,9 @@ const kc = {
     calls: { addUserToCaseGroup: [], removeUserFromAllCaseGroups: [], createKeycloakUser: [], assignRealmRole: [], createOptions: [], sendExecuteActionsEmail: [], prepareAccountSetup: [] },
     setupEmailFails: false,
     activeAccounts: new Set(), // ids prepareAccountSetup reports as already set up
+    directory: [],      // every user, for name search: { id, firstName, lastName, preferredName?, email }
+    accountStates: {},  // sub -> getUserAccountState() result; default: enabled app-user
+    namePartCalls: [],
 };
 mock.module('../../../backend/src/services/keycloakAdmin.js', {
     namedExports: {
@@ -65,6 +68,14 @@ mock.module('../../../backend/src/services/keycloakAdmin.js', {
         isSiteAdminAccount: async (sub) => kc.siteAdmins.has(sub),
         getUserCaseRole: async (sub, caseId) => kc.userCaseRole[`${sub}:${caseId}`] ?? null,
         getUsersWithRealmRole: async (role) => kc.realmRoleUsers[role] || [],
+        // Keycloak's firstName/lastName filters: anywhere in the name, any case; never email.
+        findUsersByNamePart: async (part, max) => {
+            kc.namePartCalls.push(part);
+            const p = part.toLowerCase();
+            const users = kc.directory.filter((u) => [u.firstName, u.lastName].some((n) => (n || '').toLowerCase().includes(p)));
+            return { users: users.slice(0, max).map((u) => ({ preferredName: '', ...u })), truncated: users.length >= max };
+        },
+        getUserAccountState: async (sub) => kc.accountStates[sub] ?? { exists: true, enabled: true, realmRoles: ['app-user'], notBefore: 0 },
         kcDisplayName: (user) => {
             if (!user) return '';
             const full = [user.firstName, user.lastName].filter(Boolean).join(' ');
@@ -124,6 +135,9 @@ test.beforeEach(() => {
     for (const k of Object.keys(kc.calls)) kc.calls[k] = [];
     kc.setupEmailFails = false;
     kc.activeAccounts = new Set();
+    kc.directory = [];
+    kc.accountStates = {};
+    kc.namePartCalls = [];
     groupAccess.byCase = {};
     groupAccess.roleFromGroups = {};
     groupAccess.roleMapFromGroups = {};
@@ -271,6 +285,131 @@ test('lookup-user rejects a value with no @', async () => {
     payloadClient = fakePayload();
     const res = await call('GET', '/api/cases/lookup-user', { user: ADMIN_USER, query: { email: 'not-an-email' } });
     assert.equal(res.error.statusCode, 400);
+});
+
+test('exact email lookup is limited to 10 a minute per person', async () => {
+    payloadClient = fakePayload();
+    const user = { id: 40, role: 'user', keycloakSub: 'kc-email-limit' };
+    for (let i = 0; i < 10; i++) {
+        const ok = await call('GET', '/api/cases/lookup-user', { user, query: { email: `n${i}@x.org` } });
+        assert.equal(ok.status, 404);
+    }
+    const res = await call('GET', '/api/cases/lookup-user', { user, query: { email: 'n10@x.org' } });
+    assert.equal(res.error.statusCode, 429);
+    // Someone else's limit is separate.
+    const other = await call('GET', '/api/cases/lookup-user', { user: { id: 41, role: 'user', keycloakSub: 'kc-other' }, query: { email: 'n@x.org' } });
+    assert.equal(other.status, 404);
+});
+
+// --------------------------------------------------------------------------
+// GET /api/cases/search-users (find people by name)
+// --------------------------------------------------------------------------
+
+let searcherId = 100;
+/** A fresh searcher per call, so these tests never run into the per-person rate limit. */
+const searchAs = (name, role = 'user') => call('GET', '/api/cases/search-users', {
+    user: { id: ++searcherId, role, keycloakSub: `kc-searcher-${searcherId}` }, query: { name },
+});
+
+test('name search matches the start of a first or last name, never the middle, and returns no email', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        { id: 'kc-anna', firstName: 'Anna', lastName: 'Lee', email: 'anna@x.org' },
+        { id: 'kc-joanne', firstName: 'Joanne', lastName: 'Smith', email: 'joanne@x.org' },
+        { id: 'kc-kim', firstName: 'Kim', lastName: 'Annis', preferredName: 'Dr. Kim Annis', email: 'kim@x.org' },
+    ];
+    const res = await searchAs('ann');
+    assert.equal(res.body.tooMany, false);
+    assert.deepEqual(res.body.users, [
+        { id: 'kc-anna', name: 'Anna Lee', preferredName: null, avatarUrl: null },
+        { id: 'kc-kim', name: 'Kim Annis', preferredName: 'Dr. Kim Annis', avatarUrl: null },
+    ]);
+});
+
+test('every typed word has to start a name word, so a full name narrows the results', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        { id: 'kc-anna-lee', firstName: 'Anna', lastName: 'Lee' },
+        { id: 'kc-anna-ross', firstName: 'Anna', lastName: 'Ross' },
+    ];
+    const res = await searchAs('anna le');
+    assert.deepEqual(res.body.users.map((u) => u.id), ['kc-anna-lee']);
+    assert.deepEqual(kc.namePartCalls, ['anna']);
+});
+
+test('preferred names are shown but not searched', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [{ id: 'kc-pat', firstName: 'Pat', lastName: 'Smith', preferredName: 'Dr. Zed' }];
+    const res = await searchAs('zed');
+    assert.deepEqual(res.body.users, []);
+});
+
+test('people who turned off "find me by name" are left out, except for platform admins', async () => {
+    payloadClient = fakePayload({ 'user-preferences': [{ id: 1, keycloak_sub: 'kc-hidden', findable_by_name: false }] });
+    kc.directory = [
+        { id: 'kc-hidden', firstName: 'Robin', lastName: 'Hide' },
+        { id: 'kc-default', firstName: 'Robin', lastName: 'Shown' },
+    ];
+    assert.deepEqual((await searchAs('robin')).body.users.map((u) => u.id), ['kc-default']);
+    assert.deepEqual((await searchAs('robin', 'admin')).body.users.map((u) => u.id), ['kc-hidden', 'kc-default']);
+    assert.deepEqual((await searchAs('robin', 'org-admin')).body.users.map((u) => u.id), ['kc-hidden', 'kc-default']);
+});
+
+test('disabled accounts and registrations awaiting approval are never found, even by admins', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        { id: 'kc-ok', firstName: 'Casey', lastName: 'Active' },
+        { id: 'kc-pending', firstName: 'Casey', lastName: 'Pending' },
+        { id: 'kc-disabled', firstName: 'Casey', lastName: 'Gone' },
+    ];
+    kc.accountStates['kc-pending'] = { exists: true, enabled: true, realmRoles: ['offline_access'], notBefore: 0 };
+    kc.accountStates['kc-disabled'] = { exists: true, enabled: false, realmRoles: ['app-user'], notBefore: 0 };
+    assert.deepEqual((await searchAs('casey', 'admin')).body.users.map((u) => u.id), ['kc-ok']);
+});
+
+test('more than 5 matches returns none, counted after hidden people are removed', async () => {
+    payloadClient = fakePayload({ 'user-preferences': [{ id: 1, keycloak_sub: 'kc-lee-5', findable_by_name: false }] });
+    kc.directory = Array.from({ length: 6 }, (_, i) => ({ id: `kc-lee-${i}`, firstName: `Name${i}`, lastName: 'Leeson' }));
+    // 6 match, one opted out: 5 is not "too many", so nothing hints at the hidden sixth.
+    const five = await searchAs('lees');
+    assert.equal(five.body.tooMany, false);
+    assert.equal(five.body.users.length, 5);
+    // An admin sees all 6, which is too many.
+    const admin = await searchAs('lees', 'admin');
+    assert.deepEqual(admin.body, { users: [], tooMany: true });
+});
+
+test('wildcards and quotes are stripped, and fewer than 3 letters is rejected', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [{ id: 'kc-anna', firstName: 'Anna', lastName: 'Lee' }];
+    assert.equal((await searchAs('***')).error.statusCode, 400);
+    assert.equal((await searchAs('a%')).error.statusCode, 400);
+    const res = await searchAs('"an*n"');
+    assert.deepEqual(res.body.users.map((u) => u.id), ['kc-anna']);
+    assert.deepEqual(kc.namePartCalls, ['ann']);
+});
+
+test('name search is limited to 30 a minute per person', async () => {
+    payloadClient = fakePayload();
+    const user = { id: 42, role: 'user', keycloakSub: 'kc-name-limit' };
+    for (let i = 0; i < 30; i++) {
+        const ok = await call('GET', '/api/cases/search-users', { user, query: { name: 'nobody' } });
+        assert.equal(ok.status, 200);
+    }
+    const warn = mock.method(console, 'warn', () => {});
+    try {
+        for (let i = 0; i < 3; i++) {
+            const res = await call('GET', '/api/cases/search-users', { user, query: { name: 'nobody' } });
+            assert.equal(res.error.statusCode, 429);
+        }
+        // Logged once, by account only: no search term.
+        const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.startsWith('[rate-limit]'));
+        assert.equal(lines.length, 1);
+        assert.match(lines[0], /kc-name-limit/);
+        assert.doesNotMatch(lines[0], /nobody/);
+    } finally {
+        warn.mock.restore();
+    }
 });
 
 // --------------------------------------------------------------------------

@@ -12,7 +12,11 @@ export default {
         invalid_type: 'The picture must be a PNG, JPEG, GIF, WebP or HEIC image.'
     },
     rate_limit: {
-        generic: 'Too many requests'
+        generic: 'Too many requests',
+        user_lookup: 'Too many searches. Please wait a moment and try again.'
+    },
+    user_lookup: {
+        name_too_short: 'Enter at least 3 letters of a name.'
     },
     auth: {
         access_token_required: 'Access token required',

@@ -36,6 +36,9 @@ import config from '../config/index.js';
 import { avatarUrlFor } from '../services/avatars.js';
 import { SITE_ADMIN_CASE_ROLE } from '../utils/caseRoles.js';
 import { bellCount } from '../utils/bellCount.js';
+import { msg } from '../i18n/index.js';
+import { getUnfindableSubs, searchUsersByName } from '../services/userDirectory.js';
+import { perUserRateLimits } from '../middleware/rateLimit.js';
 
 const GROUP_ID_PREFIX = 'group:';
 
@@ -93,26 +96,6 @@ function isPlatformAdmin(req) {
 async function getPlatformAdminSubs() {
     const lists = await Promise.all(['app-org-admin', 'app-admin'].map(getUsersWithRealmRole));
     return new Set(lists.flat().map(u => u.id));
-}
-
-/**
- * Which of these people turned off "Allow others to find you by name". Asks for the opted-out
- * ones because the setting is on by default: someone who never saved preferences has no row.
- */
-async function getUnfindableSubs(kcSubs) {
-    if (!kcSubs.length) return new Set();
-    const result = await getPayloadClient().find({
-        collection: 'user-preferences',
-        where: {
-            and: [
-                { keycloak_sub: { in: kcSubs } },
-                { findable_by_name: { equals: false } },
-            ],
-        },
-        limit: kcSubs.length,
-        depth: 0,
-    });
-    return new Set(result.docs.map(d => d.keycloak_sub));
 }
 
 /**
@@ -191,6 +174,17 @@ async function sendAccountSetupEmail(kcUserId) {
     }
 }
 
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+/**
+ * Exact email lookup says whether an account exists, so it's held tighter than name search,
+ * which runs as people type. notes/user-search-design.md ("Rate limits").
+ */
+const emailLookupLimits = perUserRateLimits('user-lookup-email',
+    [{ windowMs: MINUTE, max: 10 }, { windowMs: HOUR, max: 50 }], 'rate_limit.user_lookup');
+const nameSearchLimits = perUserRateLimits('user-lookup-name',
+    [{ windowMs: MINUTE, max: 30 }, { windowMs: HOUR, max: 200 }], 'rate_limit.user_lookup');
+
 export default function caseCollaboratorsRoutes(app) {
     const auth = [authenticateToken, requirePayload, requireKeycloak];
 
@@ -198,7 +192,7 @@ export default function caseCollaboratorsRoutes(app) {
      * Look up a Keycloak user by email (for the invite dialog search).
      * Returns basic profile if found, 404 if no account with that email.
      */
-    app.get('/api/cases/lookup-user', ...auth, asyncHandler(async (req, res) => {
+    app.get('/api/cases/lookup-user', ...auth, ...emailLookupLimits, asyncHandler(async (req, res) => {
         const email = String(req.query.email || '').trim().toLowerCase();
         if (!email || !email.includes('@')) {
             throw new ValidationError('Valid email required');
@@ -210,6 +204,18 @@ export default function caseCollaboratorsRoutes(app) {
         }
 
         res.json({ user });
+    }));
+
+    /**
+     * Find people by the start of their first or last name (people dialog). Leaves out people
+     * who turned off "Allow others to find you by name" (platform admins still find them),
+     * and returns nothing past 5 matches. Results carry no email. The term isn't logged.
+     */
+    app.get('/api/cases/search-users', ...auth, ...nameSearchLimits, asyncHandler(async (req, res) => {
+        const result = await searchUsersByName(req.query.name, { includeUnfindable: isPlatformAdmin(req) });
+        if (result.tooShort) throw new ValidationError(msg('user_lookup.name_too_short'), null, 'user_lookup.name_too_short');
+        res.set('Cache-Control', 'no-store');
+        res.json({ users: result.users, tooMany: result.tooMany });
     }));
 
     /** The bell: invites awaiting approval on the cases the requester administers (the same cases as the list below). */
