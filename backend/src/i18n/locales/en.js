@@ -16,7 +16,8 @@ export default {
         user_lookup: 'Too many searches. Please wait a moment and try again.'
     },
     user_lookup: {
-        name_too_short: 'Enter at least 3 letters of a name.'
+        name_too_short: 'Enter at least 3 letters of a name.',
+        not_found: 'That person could not be found.'
     },
     auth: {
         access_token_required: 'Access token required',
@@ -164,7 +165,7 @@ export default {
         name_required: 'Group name is required',
         not_found: 'Group not found',
         member_not_found: 'Member not found in this group',
-        user_not_found: 'No user found with that email address',
+        user_not_found: 'That person could not be found.',
         user_id_required: 'A user ID or email address is required',
         already_member: 'That user is already a member of this group',
         cannotRemoveOwnManage: 'You cannot remove your own manage permission',

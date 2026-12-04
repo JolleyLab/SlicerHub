@@ -183,7 +183,8 @@ export async function updateCollaborators(caseId, collaborators) {
 
 /**
  * List pending invites for a case.
- * Returns { invites: [{ id, kind, status, inviteeEmail, proposedRole }] }
+ * Returns { invites: [{ id, kind, status, inviteeName? | inviteeEmail?, proposedRole }] }
+ * (existing accounts by name, signup invites by email)
  */
 export async function getPendingCaseInvitesCount() {
     try {

@@ -573,6 +573,29 @@ test('a manager of the group sees every member by name', async () => {
     assert.ok(group.members.every((m) => !('email' in m)));
 });
 
+test('only platform admins (and each person themselves) see emails in the member list', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    kc.usersBySub['kc-admin'] = { email: 'owner@x.org', firstName: 'Ada', lastName: 'Lovelace' };
+    kc.collaborators = [
+        { id: 'kc-collab', email: 'collab@x.org', username: 'collab@x.org', firstName: 'Cy', lastName: 'Collab', displayName: 'Cy Collab', role: 'collaborator' },
+        { id: 'kc-noname', email: 'noname@x.org', username: 'noname@x.org', firstName: '', lastName: '', displayName: 'noname@x.org', role: 'read_only' },
+    ];
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+
+    const asCollab = await call('GET', '/api/cases/1/collaborators', { user: COLLAB_USER });
+    const [self, noName] = asCollab.body.collaborators;
+    assert.equal(self.email, 'collab@x.org'); // their own
+    assert.equal('email' in noName, false);
+    assert.equal('username' in noName, false);
+    assert.equal(noName.displayName, ''); // not the email it used to fall back to
+    assert.equal('email' in asCollab.body.owner, false);
+    assert.equal(asCollab.body.owner.displayName, 'Ada Lovelace');
+
+    const asSiteAdmin = await call('GET', '/api/cases/1/collaborators', { user: SITE_ADMIN });
+    assert.equal(asSiteAdmin.body.collaborators[1].email, 'noname@x.org');
+    assert.equal(asSiteAdmin.body.owner.email, 'owner@x.org');
+});
+
 test('GET collaborators includes the owner profile shape when the case has an owner', async () => {
     payloadClient = fakePayload({ cases: [makeCase()] });
     kc.usersBySub['kc-admin'] = { email: 'owner@x.org', firstName: 'Ada', lastName: 'Lovelace' };
@@ -666,6 +689,56 @@ test('a collaborator inviting someone queues a pending_approval invite instead o
     assert.equal(res.body.status, 'pending_approval');
     assert.equal(kc.calls.addUserToCaseGroup.length, 0);
     assert.equal(payloadClient.rows['case-invites'][0].status, 'pending_approval');
+});
+
+// Someone found by name search is invited by account id; their email is never sent back.
+
+function foundByName() {
+    kc.usersBySub['kc-found'] = { id: 'kc-found', email: 'found@x.org', firstName: 'Fran', lastName: 'Found' };
+}
+
+test('an admin can add someone found by name search, by account id', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    foundByName();
+    const res = await call('POST', '/api/cases/1/invites', { user: ADMIN_USER, body: { userId: 'kc-found', role: 'read_only' } });
+    assert.equal(res.body.status, 'added');
+    assert.deepEqual(kc.calls.addUserToCaseGroup[0], { userId: 'kc-found', caseId: '1', role: 'read_only' });
+    assert.equal(kc.calls.createKeycloakUser.length, 0);
+});
+
+test('an account id must be an active, approved account; it never creates one', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    foundByName();
+    kc.accountStates['kc-found'] = { exists: true, enabled: true, realmRoles: [], notBefore: 0 };
+    const pending = await call('POST', '/api/cases/1/invites', { user: ADMIN_USER, body: { userId: 'kc-found' } });
+    assert.equal(pending.error.statusCode, 404);
+    const unknown = await call('POST', '/api/cases/1/invites', { user: ADMIN_USER, body: { userId: 'kc-nobody' } });
+    assert.equal(unknown.error.statusCode, 404);
+    assert.equal(kc.calls.addUserToCaseGroup.length + kc.calls.createKeycloakUser.length, 0);
+});
+
+test("a collaborator's invite of someone found by name shows their name, never their email", async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    foundByName();
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+    const res = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { userId: 'kc-found' } });
+    assert.equal(res.body.status, 'pending_approval');
+    assert.deepEqual(res.body.invitee, { id: 'kc-found', name: 'Fran Found' });
+    assert.equal(payloadClient.rows['case-invites'][0].keycloak_user_id, 'kc-found');
+
+    const mine = await call('GET', '/api/cases/1/invites', { user: COLLAB_USER });
+    assert.equal(mine.body.invites[0].inviteeName, 'Fran Found');
+    assert.equal('inviteeEmail' in mine.body.invites[0], false);
+
+    // The same person can't be proposed twice, however they were found.
+    kc.usersByEmail['found@x.org'] = kc.usersBySub['kc-found'];
+    const again = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { email: 'found@x.org' } });
+    assert.equal(again.status, 409);
+
+    // The admin's approval list names them too.
+    const bell = await call('GET', '/api/cases/invites/pending-approval', { user: ADMIN_USER });
+    assert.equal(bell.body.invites[0].inviteeName, 'Fran Found');
+    assert.equal(bell.body.invites[0].inviteeEmail, null);
 });
 
 test('a collaborator cannot propose admin access — it is silently capped to collaborator', async () => {

@@ -605,7 +605,7 @@ export class PeopleDialog extends LitElement {
             return html`
                     <div class="row">
                         <person-chip
-                            .name=${isGroup ? invite.groupName : invite.inviteeEmail}
+                            .name=${isGroup ? invite.groupName : (invite.inviteeName || invite.inviteeEmail)}
                             .secondaryLine=${statusLine}
                             title=${groupTitle}
                         ></person-chip>

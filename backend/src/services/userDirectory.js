@@ -12,7 +12,7 @@
  */
 
 import { getPayloadClient } from '../payload/index.js';
-import { findUsersByNamePart, getUserAccountState } from './keycloakAdmin.js';
+import { findUsersByNamePart, getUserAccountState, getKeycloakUser, findUserByEmail } from './keycloakAdmin.js';
 import { hasAppAccess } from '../auth/providers/keycloak.js';
 import { avatarUrlFor } from './avatars.js';
 
@@ -99,4 +99,36 @@ export async function searchUsersByName(raw, { includeUnfindable = false } = {})
     })));
     users.sort((a, b) => a.name.localeCompare(b.name));
     return { tooMany: false, users };
+}
+
+/**
+ * For display only (invite lists, member lists): the name a person goes by, i.e. their preferred
+ * name if set, else first + last; '' when neither is set. Search never looks at preferred names
+ * (matchesNameStart). Never falls back to the username, which in this realm is the email address.
+ */
+export function displayNameWithoutEmail(user) {
+    return String(user?.preferredName || [user?.firstName, user?.lastName].filter(Boolean).join(' ')).trim();
+}
+
+/**
+ * A person as shown to someone who isn't a platform admin: name and picture, without the email
+ * or username (the username is the email here).
+ */
+export function withoutContactDetails(person) {
+    const { email, username, ...rest } = person;
+    return { ...rest, displayName: displayNameWithoutEmail(person) };
+}
+
+/**
+ * The person being added to a case or group: by account id when they were found by name
+ * search (only an active, approved account), otherwise by exact email (any account, as before).
+ * Null when there's no such person.
+ */
+export async function findPersonToAdd({ userId, email }) {
+    if (userId) {
+        if (String(userId).length > 128) return null;
+        const user = await getKeycloakUser(userId);
+        return user && await isActiveAppUser(user.id) ? user : null;
+    }
+    return email ? findUserByEmail(String(email).trim()) : null;
 }

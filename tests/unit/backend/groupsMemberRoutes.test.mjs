@@ -13,11 +13,16 @@ mock.module('../../../backend/src/middleware/authMiddleware.js', {
 mock.module('../../../backend/src/payload/index.js', {
     namedExports: { getPayloadClient: () => null }
 });
+const kcUsers = {}; // sub -> { id, firstName, lastName, roles }
 mock.module('../../../backend/src/services/keycloakAdmin.js', {
     namedExports: {
         findUserByEmail: async () => null,
-        getKeycloakUser: async () => null,
+        getKeycloakUser: async (sub) => kcUsers[sub] || null,
         kcDisplayName: () => '',
+        findUsersByNamePart: async () => ({ users: [], truncated: false }),
+        getUserAccountState: async (sub) => (kcUsers[sub]
+            ? { exists: true, enabled: true, realmRoles: kcUsers[sub].roles, notBefore: 0 }
+            : { exists: false, enabled: false, realmRoles: [], notBefore: 0 }),
     }
 });
 mock.module('../../../backend/src/services/caseGroupAccess.js', {
@@ -25,7 +30,7 @@ mock.module('../../../backend/src/services/caseGroupAccess.js', {
 });
 
 // members: memberId -> { id, groupId, kcSub, canManageGroup }
-const store = { members: {}, calls: { update: [], remove: [] } };
+const store = { members: {}, calls: { update: [], remove: [], add: [] } };
 mock.module('../../../backend/src/services/groupStore.js', {
     namedExports: {
         listGroups: async () => [],
@@ -33,7 +38,7 @@ mock.module('../../../backend/src/services/groupStore.js', {
         createGroup: async () => ({}),
         updateGroup: async () => ({}),
         deleteGroup: async () => {},
-        addGroupMember: async () => ({}),
+        addGroupMember: async (groupId, kcSub) => { store.calls.add.push({ groupId, kcSub }); return { id: 'm-new', groupId, kcSub }; },
         removeGroupMember: async (id) => { store.calls.remove.push(id); },
         updateGroupMember: async (id, patch) => {
             store.calls.update.push({ id, patch });
@@ -100,7 +105,7 @@ test.beforeEach(() => {
         21: { id: '21', groupId: 'target', kcSub: 'kc-alice', canManageGroup: true },
         11: { id: '11', groupId: 'own', kcSub: 'kc-bob', canManageGroup: false }
     };
-    store.calls = { update: [], remove: [] };
+    store.calls = { update: [], remove: [], add: [] };
 });
 
 test('a manager cannot promote a membership that belongs to another group', async () => {
@@ -146,4 +151,15 @@ test('admin member routes also require the membership to be in the named group',
     assert.equal(del.error?.statusCode, 404);
     assert.deepEqual(store.calls.update, []);
     assert.deepEqual(store.calls.remove, []);
+});
+
+test('a group manager can add someone found by name, by account id, but only an approved account', async () => {
+    kcUsers['kc-found'] = { id: 'kc-found', firstName: 'Fran', lastName: 'Found', roles: ['app-user'] };
+    kcUsers['kc-waiting'] = { id: 'kc-waiting', firstName: 'Wes', lastName: 'Waiting', roles: [] };
+
+    const ok = await dispatch(app, 'POST', '/api/my-groups/own/members', { user: MALLORY, body: { userId: 'kc-found' } });
+    assert.equal(ok.status, 201);
+    const waiting = await dispatch(app, 'POST', '/api/my-groups/own/members', { user: MALLORY, body: { userId: 'kc-waiting' } });
+    assert.equal(waiting.error.statusCode, 404);
+    assert.deepEqual(store.calls.add, [{ groupId: 'own', kcSub: 'kc-found' }]);
 });

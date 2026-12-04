@@ -37,8 +37,8 @@ import { avatarUrlFor } from '../services/avatars.js';
 import { SITE_ADMIN_CASE_ROLE } from '../utils/caseRoles.js';
 import { bellCount } from '../utils/bellCount.js';
 import { msg } from '../i18n/index.js';
-import { getUnfindableSubs, searchUsersByName } from '../services/userDirectory.js';
-import { perUserRateLimits } from '../middleware/rateLimit.js';
+import { getUnfindableSubs, searchUsersByName, findPersonToAdd, displayNameWithoutEmail, withoutContactDetails } from '../services/userDirectory.js';
+import { emailLookupLimits, nameSearchLimits } from '../middleware/userLookupLimits.js';
 
 const GROUP_ID_PREFIX = 'group:';
 
@@ -91,6 +91,18 @@ async function buildMergedCollaborators(caseId, req) {
 
 function isPlatformAdmin(req) {
     return req.user?.role === 'admin' || req.user?.role === 'org-admin';
+}
+
+/**
+ * Emails stay with platform admins (and each person's own): everyone else on a case sees
+ * names and pictures. People can be added by name search, so others on the case may not know
+ * (or need) their email.
+ */
+function contactDetailsFor(req) {
+    const seesAll = isPlatformAdmin(req);
+    return (person) => (!person || seesAll || person.id === req.user?.keycloakSub
+        ? person
+        : withoutContactDetails(person));
 }
 
 async function getPlatformAdminSubs() {
@@ -174,17 +186,6 @@ async function sendAccountSetupEmail(kcUserId) {
     }
 }
 
-const MINUTE = 60 * 1000;
-const HOUR = 60 * MINUTE;
-/**
- * Exact email lookup says whether an account exists, so it's held tighter than name search,
- * which runs as people type. notes/user-search-design.md ("Rate limits").
- */
-const emailLookupLimits = perUserRateLimits('user-lookup-email',
-    [{ windowMs: MINUTE, max: 10 }, { windowMs: HOUR, max: 50 }], 'rate_limit.user_lookup');
-const nameSearchLimits = perUserRateLimits('user-lookup-name',
-    [{ windowMs: MINUTE, max: 30 }, { windowMs: HOUR, max: 200 }], 'rate_limit.user_lookup');
-
 export default function caseCollaboratorsRoutes(app) {
     const auth = [authenticateToken, requirePayload, requireKeycloak];
 
@@ -257,10 +258,16 @@ export default function caseCollaboratorsRoutes(app) {
             ...result.docs.map(d => d.keycloak_user_id),
         ].filter(Boolean))];
         const nameMap = {};
+        const inviteeNames = {}; // without the email fallback, for invitees found by name
         await Promise.all(subs.map(async (sub) => {
             const user = await getKeycloakUser(sub);
-            if (user) nameMap[sub] = kcDisplayName(user) || null;
+            if (user) {
+                nameMap[sub] = kcDisplayName(user) || null;
+                inviteeNames[sub] = displayNameWithoutEmail(user) || null;
+            }
         }));
+        // An existing account is shown by name only (it may have been found by name search).
+        const hidesEmail = (doc) => doc.kind === 'existing' && Boolean(inviteeNames[doc.keycloak_user_id]);
 
         const describeMembers = makeGroupMemberDescriber(req);
         const groupInfoMap = {};
@@ -279,10 +286,10 @@ export default function caseCollaboratorsRoutes(app) {
             status: doc.status,
             caseId: String(doc.case?.id ?? doc.case),
             caseTitle: doc.case?.title ?? null,
-            inviteeEmail: doc.kind === 'group' ? null : doc.invitee_email,
+            inviteeEmail: doc.kind === 'group' || hidesEmail(doc) ? null : doc.invitee_email,
             inviteeName: doc.kind === 'group'
                 ? groupInfoMap[doc.group_id].name
-                : (doc.keycloak_user_id && nameMap[doc.keycloak_user_id]) || doc.invitee_email,
+                : hidesEmail(doc) ? inviteeNames[doc.keycloak_user_id] : doc.invitee_email,
             groupId: doc.kind === 'group' ? doc.group_id : null,
             groupMembers: doc.kind === 'group' ? groupInfoMap[doc.group_id].members : undefined,
             groupHiddenMemberCount: doc.kind === 'group' ? groupInfoMap[doc.group_id].hiddenCount : undefined,
@@ -311,6 +318,7 @@ export default function caseCollaboratorsRoutes(app) {
             doc.owner_id ? getKeycloakUser(doc.owner_id).catch(() => null) : Promise.resolve(null),
         ]);
 
+        const forViewer = contactDetailsFor(req);
         const owner = ownerKc ? {
             id:          doc.owner_id,
             email:       ownerKc.email       || '',
@@ -322,7 +330,10 @@ export default function caseCollaboratorsRoutes(app) {
         } : null;
 
         res.set('Cache-Control', 'no-store');
-        res.json({ collaborators, owner });
+        res.json({
+            collaborators: collaborators.map((c) => (c.type === 'group' ? c : forViewer(c))),
+            owner: forViewer(owner),
+        });
     }));
 
     /**
@@ -380,6 +391,12 @@ export default function caseCollaboratorsRoutes(app) {
                     groupHiddenMemberCount: hiddenCount,
                 };
             }
+            // An existing account is shown by name: it may have been found by name search, and the
+            // person looking may not know (or need) their email. Signup invites only have the email.
+            if (inv.kind === 'existing' && inv.keycloak_user_id) {
+                const name = displayNameWithoutEmail(await getKeycloakUser(inv.keycloak_user_id));
+                if (name) return { ...base, inviteeName: name };
+            }
             return { ...base, inviteeEmail: inv.invitee_email };
         }));
 
@@ -388,7 +405,8 @@ export default function caseCollaboratorsRoutes(app) {
     }));
 
     /**
-     * Invite a user to a case by email.
+     * Invite a user to a case by email, or by account id (someone found by name search).
+     * An id must belong to an active, approved account; it never creates one.
      *
      * Admin actor + existing KC user → direct add to KC group.
      * Admin actor + unknown email   → create disabled KC user + send signup invite email.
@@ -402,10 +420,11 @@ export default function caseCollaboratorsRoutes(app) {
         // Collaborators and admins can submit invites; read_only cannot
         await assertCaseAccess(doc, req, 'collaborator');
 
-        const email = String(req.body?.email || '').trim().toLowerCase();
-        const role  = String(req.body?.role  || 'collaborator');
+        const userId = String(req.body?.userId || '').trim();
+        let email    = String(req.body?.email  || '').trim().toLowerCase();
+        const role   = String(req.body?.role   || 'collaborator');
 
-        if (!email || !email.includes('@')) throw new ValidationError('Valid email required');
+        if (!userId && (!email || !email.includes('@'))) throw new ValidationError('Valid email required');
         if (!CASE_ROLES.includes(role)) {
             throw new ValidationError(`Role must be one of: ${CASE_ROLES.join(', ')}`);
         }
@@ -417,7 +436,9 @@ export default function caseCollaboratorsRoutes(app) {
         // Collaborators cannot propose admin access — silently cap to collaborator.
         const effectiveRole = (!actorIsAdmin && role === 'admin') ? 'collaborator' : role;
 
-        const user = await findUserByEmail(email);
+        const user = await findPersonToAdd({ userId, email });
+        if (userId && !user) throw new NotFoundError(msg('user_lookup.not_found'), null, 'user_lookup.not_found');
+        if (user) email = String(user.email || '').toLowerCase();
 
         // Prevent adding the owner as a collaborator
         if (user && doc.owner_id && doc.owner_id === user.id) {
@@ -432,7 +453,7 @@ export default function caseCollaboratorsRoutes(app) {
                 collection: 'case-invites',
                 where: {
                     case:          { equals: caseId },
-                    invitee_email: { equals: email },
+                    ...(user ? { keycloak_user_id: { equals: user.id } } : { invitee_email: { equals: email } }),
                     or: [
                         { status: { equals: 'pending_approval' } },
                         { status: { equals: 'pending_signup'   } },
@@ -459,7 +480,8 @@ export default function caseCollaboratorsRoutes(app) {
 
             return res.status(201).json({
                 status:  'pending_approval',
-                invitee: { email },
+                // Someone found by name is described by name: the inviter may not know their email.
+                invitee: user && displayNameWithoutEmail(user) ? { id: user.id, name: displayNameWithoutEmail(user) } : { email },
             });
         }
 
@@ -494,7 +516,7 @@ export default function caseCollaboratorsRoutes(app) {
 
         // Known user — add directly
         await addUserToCaseGroup(user.id, req.params.id, role);
-        res.status(201).json({ status: 'added', collaborator: { ...user, role } });
+        res.status(201).json({ status: 'added', collaborator: contactDetailsFor(req)({ ...user, role }) });
     }));
 
     /**
