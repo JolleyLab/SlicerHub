@@ -35,6 +35,7 @@ import { claimSlicerWebStorage, clearSlicerWebStorage } from './utils/slicerWebS
 import { watchSystemColorScheme } from './components/theme.js';
 import './components/app-dialog.js';
 import { hasActiveUploads } from './services/cases.js';
+import { ICON_EXPAND } from './utils/icons.js';
 
 function userDisplayName(user) {
   if (!user) return t('common.guest');
@@ -62,6 +63,32 @@ const PLAIN_MENU_VIEWS = Object.freeze({
   workflows: APP_VIEWS.WORKFLOWS,
 });
 
+const MINUTE_MS = 60 * 1000;
+/** How long the full procedure-mode banner stays before shrinking to a tab. */
+const PROCEDURE_BANNER_AUTO_COLLAPSE_MS = 10 * 1000;
+/** If focus was in the banner then, it shrinks this long after focus leaves instead. */
+const PROCEDURE_BANNER_AFTER_FOCUS_MS = 3 * 1000;
+/** sessionStorage: end time of the procedure mode whose banner was already shown. */
+const PROCEDURE_BANNER_SEEN_KEY = 'procedureBannerSeen';
+/** Time left at which the banner and tab turn gold, then red, and count down. */
+const PROCEDURE_SOON_MS = 10 * MINUTE_MS;
+const PROCEDURE_ENDING_MS = 5 * MINUTE_MS;
+
+/** Warning stage ('', 'soon', 'ending') and countdown text for a procedure mode ending at `until`. */
+function procedureCountdown(until) {
+  const left = Date.parse(until) - Date.now();
+  const phase = left <= PROCEDURE_ENDING_MS ? 'ending' : left <= PROCEDURE_SOON_MS ? 'soon' : '';
+  return { phase, endsIn: phase && t('procedureMode.endsIn', { minutes: Math.max(1, Math.ceil(left / MINUTE_MS)) }) };
+}
+
+/** The full banner's message: the countdown near the end, otherwise the end time. */
+function procedureBannerText(pm) {
+  const { endsIn } = procedureCountdown(pm.until);
+  if (endsIn) return endsIn;
+  const time = new Date(pm.until).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  return pm.openEnded ? t('procedureMode.bannerOpen', { time }) : t('procedureMode.bannerTimed', { time });
+}
+
 export class SlicerApp extends LitElement {
   static get styles() {
     return [buttonStyles, appShellStyles];
@@ -82,7 +109,10 @@ export class SlicerApp extends LitElement {
       isOrgAdmin: { type: Boolean },
       isRegistrationReviewer: { type: Boolean },
       keycloakSub:            { type: String },
-      _canGoBack: { type: Boolean }
+      _canGoBack: { type: Boolean },
+      _procedureBannerCollapsed: { type: Boolean, state: true },
+      // Screen readers: spoken once as each warning stage starts, not at each minute.
+      _procedureAnnouncement: { type: String, state: true }
     };
   }
 
@@ -259,7 +289,7 @@ export class SlicerApp extends LitElement {
     this.user = null;
     this.isAuthenticated = false;
     this.accessPending = false;
-    this.stopInactivityTimer();
+    this.stopSessionTimers();
     this._syncAuthThemeWatch();
   }
 
@@ -354,7 +384,9 @@ export class SlicerApp extends LitElement {
    * (Replaces the old timer, which only saw the main page and signed people out mid-work.)
    */
   startInactivityTimer() {
-    this.stopInactivityTimer();
+    // Not stopSessionTimers(): this runs after the session info has set the
+    // procedure-mode timers, which must keep running.
+    this._stopSessionGuards();
     installAuthFetch({ onProcedureModeEnded: () => this._handleProcedureModeEnded() });
     setReauthHandler((reason) => this._promptReauth(reason));
     startActivityTracking({
@@ -364,11 +396,20 @@ export class SlicerApp extends LitElement {
     setIdleExempt(Boolean(getSessionState().procedureMode?.active));
   }
 
-  stopInactivityTimer() {
+  /** Signed out: stop the session guards and the procedure-mode timers, and forget the banner. */
+  stopSessionTimers() {
+    this._stopSessionGuards();
+    this._clearProcedureTimer();
+    clearTimeout(this._procedureBannerTimer);
+    clearTimeout(this._procedureCountdownTimer);
+    this._procedureBannerFor = undefined; // the next sign-in sets the banner up afresh
+    sessionStorage.removeItem(PROCEDURE_BANNER_SEEN_KEY);
+  }
+
+  _stopSessionGuards() {
     stopActivityTracking();
     clearReauthHandler();
     uninstallAuthFetch();
-    this._clearProcedureTimer();
     this._reauthDialog?.remove();
     this._reauthDialog = null;
   }
@@ -383,6 +424,7 @@ export class SlicerApp extends LitElement {
     });
     setIdleExempt(Boolean(session.procedureMode?.active));
     this._scheduleProcedureEnd(session.procedureMode);
+    this._syncProcedureBanner(session.procedureMode);
     if (idleChanged && this.isAuthenticated) this.startInactivityTimer();
     this.requestUpdate();
   }
@@ -471,16 +513,119 @@ export class SlicerApp extends LitElement {
       markActive();
       this._applySessionInfo({ ...(this._sessionInfo || {}), procedureMode: { active: false } });
     }
+    // The banner (with the button that had focus) is gone: keep focus at the same spot
+    // in the page instead of letting it fall back to the top, and say what happened.
+    this._procedureAnnouncement = t('procedureMode.ended');
+    await this.updateComplete;
+    this.shadowRoot?.querySelector('.procedure-announcer')?.focus();
+  }
+
+  /**
+   * The full banner shows when procedure mode starts, then shrinks to a tab. It stays
+   * collapsed for that procedure mode, also across reloads in this tab.
+   */
+  _syncProcedureBanner(procedureMode) {
+    const until = procedureMode?.active ? procedureMode.until : null;
+    if (until === this._procedureBannerFor) return;
+    this._procedureBannerFor = until;
+    clearTimeout(this._procedureBannerTimer);
+    this._procedureBannerCollapseDeferred = false;
+    if (!until) sessionStorage.removeItem(PROCEDURE_BANNER_SEEN_KEY);
+    this._procedureBannerCollapsed = Boolean(until) && sessionStorage.getItem(PROCEDURE_BANNER_SEEN_KEY) === until;
+    // A stage already reached (e.g. after a reload) was announced before.
+    this._procedureAnnouncedPhase = until ? procedureCountdown(until).phase : '';
+    this._procedureAnnouncement = '';
+    if (until && !this._procedureBannerCollapsed) {
+      // First sight of this procedure mode: say so once the announcer is on the page,
+      // unless it has ended or changed by then.
+      this.updateComplete.then(() => {
+        if (this._procedureBannerFor === until) this._procedureAnnouncement = procedureBannerText(procedureMode);
+      });
+      this._scheduleProcedureBannerCollapse(PROCEDURE_BANNER_AUTO_COLLAPSE_MS);
+    }
+    this._scheduleProcedureCountdown();
+  }
+
+  _scheduleProcedureBannerCollapse(ms) {
+    clearTimeout(this._procedureBannerTimer);
+    this._procedureBannerTimer = setTimeout(() => {
+      // Don't pull the banner away from someone using it: wait until focus leaves.
+      if (this.shadowRoot?.activeElement?.closest('.procedure-banner')) {
+        this._procedureBannerCollapseDeferred = true;
+        return;
+      }
+      this._setProcedureBannerCollapsed(true);
+    }, ms);
+  }
+
+  _onProcedureBannerFocusOut(e) {
+    if (!this._procedureBannerCollapseDeferred || e.currentTarget.contains(e.relatedTarget)) return;
+    this._procedureBannerCollapseDeferred = false;
+    this._scheduleProcedureBannerCollapse(PROCEDURE_BANNER_AFTER_FOCUS_MS);
+  }
+
+  /** Re-render when the warning window opens and then each minute, for the countdown. */
+  _scheduleProcedureCountdown() {
+    clearTimeout(this._procedureCountdownTimer);
+    const left = Date.parse(this._procedureBannerFor) - Date.now();
+    if (!(left > 0)) return;
+    const wait = left > PROCEDURE_SOON_MS ? left - PROCEDURE_SOON_MS : (left % MINUTE_MS || MINUTE_MS);
+    this._procedureCountdownTimer = setTimeout(() => {
+      const { phase, endsIn } = procedureCountdown(this._procedureBannerFor);
+      if (phase !== this._procedureAnnouncedPhase) {
+        this._procedureAnnouncedPhase = phase;
+        this._procedureAnnouncement = endsIn;
+      }
+      this.requestUpdate();
+      this._scheduleProcedureCountdown();
+    }, wait + 50); // just past the minute, so the count has ticked over
+  }
+
+  async _setProcedureBannerCollapsed(collapsed, { moveFocus = false } = {}) {
+    clearTimeout(this._procedureBannerTimer);
+    this._procedureBannerCollapseDeferred = false;
+    this._procedureBannerCollapsed = collapsed;
+    if (this._procedureBannerFor) sessionStorage.setItem(PROCEDURE_BANNER_SEEN_KEY, this._procedureBannerFor);
+    if (!moveFocus) return;
+    await this.updateComplete;
+    // Opened: focus the banner itself, so Tab continues through its buttons in order (not
+    // straight onto "End procedure mode", where a second Enter would end it).
+    this.shadowRoot?.querySelector(collapsed ? '.procedure-tab' : '.procedure-banner')?.focus();
   }
 
   _renderProcedureBanner() {
     const pm = getSessionState().procedureMode;
-    if (!this.isAuthenticated || !pm?.active) return '';
-    const time = new Date(pm.until).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    if (!this.isAuthenticated) return '';
+    // Not the banner itself as a live region: its countdown would be read out every minute.
+    // Rendered with or without the banner, so it can also take focus when the banner goes.
     return html`
-      <div class="procedure-banner" role="status">
-        <span>${pm.openEnded ? t('procedureMode.bannerOpen', { time }) : t('procedureMode.bannerTimed', { time })}</span>
+      <div class="visually-hidden procedure-announcer" role="status" tabindex="-1">${this._procedureAnnouncement}</div>
+      ${!pm?.active ? '' : this._procedureBannerCollapsed ? this._renderProcedureTab(pm) : this._renderProcedureBannerFull(pm)}
+    `;
+  }
+
+  _renderProcedureTab(pm) {
+    const { phase, endsIn } = procedureCountdown(pm.until);
+    return html`
+      <button type="button" class="procedure-tab ${phase}" aria-expanded="false"
+        @click=${() => this._setProcedureBannerCollapsed(false, { moveFocus: true })}>
+        ${endsIn || t('procedureMode.tab')}${ICON_EXPAND}
+      </button>
+    `;
+  }
+
+  _renderProcedureBannerFull(pm) {
+    return html`
+      <div class="procedure-banner ${procedureCountdown(pm.until).phase}" tabindex="-1"
+        role="region" aria-label=${t('procedureMode.bannerLabel')}
+        @focusout=${(e) => this._onProcedureBannerFocusOut(e)}>
+        <span>${procedureBannerText(pm)}</span>
         <button type="button" @click=${() => this._endProcedureMode()}>${t('procedureMode.end')}</button>
+        <button type="button" class="procedure-banner-collapse" aria-expanded="true"
+          aria-label=${t('procedureMode.hideBannerLabel')}
+          @click=${() => this._setProcedureBannerCollapsed(true, { moveFocus: true })}>
+          ${t('procedureMode.hideBanner')}${ICON_EXPAND}
+        </button>
       </div>
     `;
   }
@@ -506,7 +651,7 @@ export class SlicerApp extends LitElement {
   async _signOut() {
     // Guards off first: the sign-out calls below may hit an already-ended session, and
     // that must not pop up the "sign in again" dialog.
-    this.stopInactivityTimer();
+    this.stopSessionTimers();
     let keycloakLogoutUrl = null;
     try {
       // Call logout API (this clears the cookie). Sessions from Keycloak redirect login
@@ -532,7 +677,7 @@ export class SlicerApp extends LitElement {
     clearCachedUserPreferences();
 
     // Stop inactivity timer
-    this.stopInactivityTimer();
+    this.stopSessionTimers();
     this._syncAuthThemeWatch();
 
     // SlicerWeb's extensions and autosaved scenes live in this browser, not the account

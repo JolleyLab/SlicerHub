@@ -20,6 +20,13 @@ export default {
         session_store_unavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
         access_pending: 'Your account is waiting for approval',
         procedure_mode_ended: 'Procedure mode has ended and you have been signed out',
+        popup_title: 'SlicerHub sign-in',
+        // Sign-in popup's last page. It closes itself where the browser allows; the
+        // *_open text replaces the first where it doesn't (iOS Safari keeps the tab open).
+        popup_signed_in: 'You are signed in. You can close this window.',
+        popup_signed_in_open: 'You are signed in. Switch back to your SlicerHub tab to continue.',
+        popup_failed: 'Sign-in did not complete. You can close this window and try again.',
+        popup_failed_open: 'Sign-in did not complete. Switch back to your SlicerHub tab and try again.',
         procedure_mode_disabled: 'Procedure mode is turned off on this server',
         procedure_mode_ack_required: 'Please confirm you understand how procedure mode works',
         session_inactivity_timeout: 'Session expired due to inactivity',

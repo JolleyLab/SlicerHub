@@ -39,7 +39,7 @@ function scheduleLocalViewerCleanup(_userId, _reason) {
 
 const { secret: JWT_SECRET, expiresIn: JWT_EXPIRES_IN } = config.jwt;
 const SESSION_IDLE_MINUTES = config.security.sessionIdleMinutes;
-const SESSION_MAX_SECONDS = config.security.sessionMaxHours * 60 * 60;
+export const SESSION_MAX_SECONDS = config.security.sessionMaxHours * 60 * 60;
 
 /**
  * Generate JWT token for a user
@@ -61,7 +61,7 @@ export function generateToken(user, { expiresInSeconds = null, issuedAt = null }
     };
 
     const token = jwt.sign(payload, JWT_SECRET, {
-        // Normal sessions: SESSION_MAX_HOURS. Procedure mode: until the procedure ends.
+        // SESSION_MAX_HOURS, or until procedure mode ends if later (auth/session.js).
         expiresIn: expiresInSeconds || JWT_EXPIRES_IN,
         jwtid: generateJti()
     });
@@ -114,7 +114,7 @@ export async function authenticateToken(req, res, next) {
         const procedureUntilMs = session.procedure_until ? parseDbTime(session.procedure_until) : null;
         if (procedureUntilMs) {
             if (Date.now() >= procedureUntilMs) {
-                await endSession(decoded.jti);
+                await endSession(decoded.jti); // records procedure_mode_end / ran_out
                 throw new UnauthorizedError(msg('auth.procedure_mode_ended'), 'PROCEDURE_MODE_ENDED', 'auth.procedure_mode_ended');
             }
         } else {
