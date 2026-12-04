@@ -118,6 +118,18 @@ export async function lookupCaseUser(email) {
 }
 
 /**
+ * Find people by the start of their first or last name (people dialog, groups page).
+ * Returns { users: [{ id, name, preferredName, avatarUrl }], tooMany }. Never includes emails.
+ */
+export async function searchPeopleByName(name) {
+    const res = await fetch(
+        `${API_URL}/api/cases/search-users?name=${encodeURIComponent(name)}`,
+        { credentials: 'include', cache: 'no-store' }
+    );
+    return parseResponse(res);
+}
+
+/**
  * List collaborators on a case.
  * Returns { collaborators: [{ id, email, firstName, lastName, role }] }
  */
@@ -133,14 +145,15 @@ export async function listCollaborators(caseId) {
  * Invite a user to a case by email.
  * Returns { collaborator: { id, email, firstName, lastName, role } }
  */
-export async function inviteCollaborator(caseId, { email, role = 'collaborator' } = {}) {
+/** Invite by `email`, or by `userId` for someone found by name search. */
+export async function inviteCollaborator(caseId, { email, userId, role = 'collaborator' } = {}) {
     const res = await fetch(
         `${API_URL}/api/cases/${encodeURIComponent(caseId)}/invites`,
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ email, role }),
+            body: JSON.stringify(userId ? { userId, role } : { email, role }),
         }
     );
     return parseResponse(res);

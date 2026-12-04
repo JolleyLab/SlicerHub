@@ -14,6 +14,7 @@ import './badge-pill.js';
 import './icon-button.js';
 import './dropdown-select.js';
 import './info-tip.js';
+import './person-finder.js';
 
 const DEFAULT_ROLE_OPTIONS = Object.freeze([
     Object.freeze({ value: '', label: t('roles.selectRole'), disabled: true }),
@@ -130,14 +131,14 @@ export class PeopleDialog extends LitElement {
             roleOptions: { type: Array },
             /** Optional async (email) => user */
             lookupFn: { attribute: false },
+            /** Optional async (name) => { users, tooMany } (find people by name) */
+            searchFn: { attribute: false },
             /** Optional async ({ email, role }) => invite result */
             inviteFn: { attribute: false },
             /** Optional async ({ groupId, role }) => { status, group } */
             groupInviteFn: { attribute: false },
             members: { type: Array },
             pendingInvites: { type: Array },
-            emailQuery: { type: String },
-            lookingUp: { type: Boolean },
             inviting: { type: Boolean },
             lookupMessage: { type: String },
             matchedUser: { type: Object },
@@ -165,12 +166,11 @@ export class PeopleDialog extends LitElement {
         this.canManage = false;
         this.roleOptions = null;
         this.lookupFn = null;
+        this.searchFn = null;
         this.inviteFn = null;
         this.groupInviteFn = null;
         this.members = [];
         this.pendingInvites = [];
-        this.emailQuery = '';
-        this.lookingUp = false;
         this.inviting = false;
         this.lookupMessage = '';
         this.matchedUser = null;
@@ -212,7 +212,6 @@ export class PeopleDialog extends LitElement {
             this.members.filter((m) => !m.locked).map((m) => m.id)
         );
         this.pendingInvites = Array.isArray(options.pendingInvites) ? options.pendingInvites : [];
-        this.emailQuery = '';
         this.lookupMessage = '';
         this.matchedUser = null;
         this.unknownEmail = '';
@@ -222,6 +221,7 @@ export class PeopleDialog extends LitElement {
         this.groupPickId = '';
         this.groupPickRole = '';
         await this.updateComplete;
+        this.renderRoot?.querySelector('person-finder')?.reset?.();
         this.renderRoot?.querySelector('app-dialog')?.openDialog?.();
     }
 
@@ -268,51 +268,21 @@ export class PeopleDialog extends LitElement {
         this.members = this.members.filter((m) => m.id !== memberId);
     }
 
-    async handleLookup(event) {
-        event.preventDefault();
-        const email = this.emailQuery.trim();
-        this.lookupMessage = '';
-        this.matchedUser = null;
-        this.unknownEmail = '';
-        if (!email) {
-            this.lookupMessage = t('people.enterEmail');
-            return;
-        }
-        if (typeof this.lookupFn !== 'function') {
-            this.lookupMessage = t('people.lookupUnavailable');
-            return;
-        }
-
-        this.lookingUp = true;
-        try {
-            const user = await this.lookupFn(email);
-            if (this.members.some((m) => String(m.id) === String(user.id))) {
-                this.lookupMessage = t('people.alreadyOnList');
-                return;
-            }
-            this.matchedUser = user;
-            this.inviteRole = '';
-        } catch (error) {
-            if (error.status === 404) {
-                this.unknownEmail = email;
-                this.inviteRole = '';
-                this.lookupMessage = t('people.noAccountYet');
-            } else if (error.status === 400) {
-                this.lookupMessage = t('collaborators.invalidEmail');
-            } else {
-                this.lookupMessage = t('collaborators.searchFailed');
-            }
-        } finally {
-            this.lookingUp = false;
-        }
+    /** From person-finder: someone found by name or email, or an email with no account yet. */
+    handlePicked(event) {
+        const { user, email } = event.detail || {};
+        this.matchedUser = user || null;
+        this.unknownEmail = user ? '' : String(email || '');
+        this.inviteRole = '';
+        this.lookupMessage = this.unknownEmail ? t('people.noAccountYet') : '';
     }
 
     async handleAddMatched() {
         if ((!this.matchedUser && !this.unknownEmail) || !this.inviteRole || this.inviting) return;
-        const email = String(
-            this.matchedUser?.email || this.unknownEmail || this.emailQuery || ''
-        ).trim();
-        if (!email) {
+        const email = String(this.matchedUser?.email || this.unknownEmail || '').trim();
+        // Someone found by name has no email here: they're invited by account id.
+        const userId = this.matchedUser && !email ? String(this.matchedUser.id) : '';
+        if (!email && !userId) {
             this.lookupMessage = t('people.noEmailOnFile');
             return;
         }
@@ -321,10 +291,9 @@ export class PeopleDialog extends LitElement {
             this.inviting = true;
             this.error = '';
             try {
-                const result = await this.inviteFn({ email, role: this.inviteRole });
+                const result = await this.inviteFn({ email, userId, role: this.inviteRole });
                 this.matchedUser = null;
                 this.unknownEmail = '';
-                this.emailQuery = '';
                 this.inviteRole = '';
                 if (result?.status === 'signup_invite') {
                     // Keycloak emails the account-setup link; nobody else ever sees it.
@@ -358,13 +327,12 @@ export class PeopleDialog extends LitElement {
                 firstName: user.firstName || user.first_name || '',
                 lastName: user.lastName || user.last_name || '',
                 preferredName: user.preferredName || '',
-                displayName: user.displayName || '',
+                displayName: user.displayName || user.name || '',
                 role: this.inviteRole,
                 locked: false
             }
         ]);
         this.matchedUser = null;
-        this.emailQuery = '';
         this.inviteRole = '';
         this.lookupMessage = '';
     }
@@ -485,40 +453,35 @@ export class PeopleDialog extends LitElement {
         `;
     }
 
+    /** The person about to be invited: name and picture, then their email (only if it was typed) or preferred name. */
+    matchedChip() {
+        if (this.unknownEmail) return { name: this.unknownEmail, sub: t('people.newAccount'), avatarUrl: '' };
+        const user = this.matchedUser;
+        const name = user.name || displayName(user, this.nameContext);
+        const preferred = user.preferredName && user.preferredName !== name ? user.preferredName : '';
+        return { name, sub: user.email || preferred, avatarUrl: user.avatarUrl || '' };
+    }
+
     renderInvite() {
         if (!this.canInvite) return html``;
-        const target = this.matchedUser || (this.unknownEmail
-            ? { email: this.unknownEmail, firstName: '', lastName: '', username: this.unknownEmail }
-            : null);
+        const target = this.matchedUser || this.unknownEmail;
         const addDisabled = !target || !this.inviteRole || this.saving || this.inviting;
+        const chip = target ? this.matchedChip() : null;
         return html`
             <div class="invite-footer">
-                <form class="invite-row" @submit=${(e) => this.handleLookup(e)}>
-                    <input
-                        class="invite-input"
-                        type="email"
-                        placeholder=${t('people.inviteByEmail')}
-                        .value=${this.emailQuery}
-                        ?disabled=${this.lookingUp || this.saving || this.inviting}
-                        @input=${(e) => { this.emailQuery = e.target.value; }}
-                    />
-                    <app-button
-                        variant="ghost"
-                        type="submit"
-                        ?disabled=${this.lookingUp || this.saving || this.inviting}
-                    >
-                        ${this.lookingUp ? t('people.finding') : t('people.find')}
-                    </app-button>
-                </form>
+                <person-finder
+                    .searchFn=${this.searchFn}
+                    .lookupFn=${this.lookupFn}
+                    .excludeIds=${this.members.map((m) => m.id)}
+                    ?disabled=${this.saving || this.inviting}
+                    @person-picked=${(e) => this.handlePicked(e)}
+                ></person-finder>
                 ${this.lookupMessage ? html`
                     <p class="invite-status ${/added|sent|notified|waiting|ready|copied|create one|email/i.test(this.lookupMessage) ? '' : (target ? '' : 'error')}">${this.lookupMessage}</p>
                 ` : ''}
-                ${target ? html`
+                ${chip ? html`
                     <div class="invite-match">
-                        <person-chip
-                            .name=${this.matchedUser ? displayName(this.matchedUser, this.nameContext) : this.unknownEmail}
-                            .secondaryLine=${target.email ? (target.email + (this.unknownEmail ? ` · ${t('people.newAccount')}` : '')) : ''}
-                        ></person-chip>
+                        <person-chip .avatarUrl=${chip.avatarUrl} .name=${chip.name} .secondaryLine=${chip.sub}></person-chip>
                         <div class="meta">
                             <dropdown-select
                                 .value=${this.inviteRole}

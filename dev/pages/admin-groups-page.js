@@ -4,6 +4,7 @@ import { buttonStyles } from '../styles/buttons.js';
 import { adminGroupsStyles } from './admin-groups-page.styles.js';
 import { ICON_TRASH } from '../utils/icons.js';
 import '../components/person-chip.js';
+import '../components/person-finder.js';
 import { t } from '../i18n/index.js';
 import '../components/page-layout-template.js';
 import {
@@ -24,6 +25,7 @@ import {
     updateGroupMember,
 } from '../services/groups.js';
 import { getPendingRegistrationsCount } from '../services/registrations.js';
+import { lookupCaseUser, searchPeopleByName } from '../services/cases.js';
 
 export class AdminGroupsPage extends LitElement {
     static get properties() {
@@ -45,7 +47,6 @@ export class AdminGroupsPage extends LitElement {
             _saving: { type: Boolean },
             _editName: { type: String },
             _editDesc: { type: String },
-            _addEmail: { type: String },
             _addError: { type: String },
             _addBusy: { type: Boolean },
             _saved: { type: Boolean },
@@ -79,7 +80,6 @@ export class AdminGroupsPage extends LitElement {
         this._saving = false;
         this._editName = '';
         this._editDesc = '';
-        this._addEmail = '';
         this._addError = '';
         this._addBusy = false;
         this._saved = false;
@@ -144,6 +144,7 @@ export class AdminGroupsPage extends LitElement {
         this._creating = false;
         this._detailError = '';
         this._addError = '';
+        this.renderRoot?.querySelector('person-finder')?.reset?.();
         this._saved = false;
         this._detailLoading = true;
         this._selectedGroup = null;
@@ -290,17 +291,19 @@ export class AdminGroupsPage extends LitElement {
         }
     }
 
-    async _addMember() {
-        if (!this._selectedGroup || !this._addEmail.trim() || this._addBusy) return;
-        this._addBusy = true;
+    /** From person-finder: add whoever was picked (by account id). An email with no account can't join a group. */
+    async _addPicked(event) {
+        const { user } = event.detail || {};
+        if (!this._selectedGroup || this._addBusy) return;
         this._addError = '';
+        if (!user) {
+            this._addError = t('groups.noAccountForEmail');
+            return;
+        }
+        this._addBusy = true;
         try {
-            if (this.isOrgAdmin) {
-                await addGroupMember(this._selectedGroup.id, { email: this._addEmail.trim() });
-            } else {
-                await addMyGroupMember(this._selectedGroup.id, { email: this._addEmail.trim() });
-            }
-            this._addEmail = '';
+            const add = this.isOrgAdmin ? addGroupMember : addMyGroupMember;
+            await add(this._selectedGroup.id, { userId: user.id });
             await this._reloadSelectedGroup();
         } catch (err) {
             this._addError = err?.message || t('errors.generic');
@@ -598,18 +601,13 @@ export class AdminGroupsPage extends LitElement {
             ${canManage ? html`
                 ${this._addError ? html`<p class="error-msg">${this._addError}</p>` : ''}
                 <p class="section-heading" style="margin-top:16px">${t('groups.addMemberLabel')}</p>
-                <div class="add-member-row">
-                    <input type="email"
-                        placeholder="${t('groups.emailPlaceholder')}"
-                        .value=${this._addEmail}
-                        @input=${e => { this._addEmail = e.target.value; this._addError = ''; }}
-                        @keydown=${e => { if (e.key === 'Enter') { e.preventDefault(); this._addMember(); } }} />
-                    <button class="primary-button" type="button"
-                        ?disabled=${!this._addEmail.trim() || this._addBusy}
-                        @click=${this._addMember}>
-                        ${this._addBusy ? '…' : t('groups.addMember')}
-                    </button>
-                </div>
+                <person-finder
+                    .searchFn=${searchPeopleByName}
+                    .lookupFn=${async (email) => (await lookupCaseUser(email)).user}
+                    .excludeIds=${members.map((m) => m.kcSub)}
+                    ?disabled=${this._addBusy}
+                    @person-picked=${(e) => this._addPicked(e)}
+                ></person-finder>
             ` : ''}
         `;
     }
