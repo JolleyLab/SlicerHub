@@ -27,7 +27,7 @@ mock.module('../../../backend/src/auth/sessionStore.js', {
 mock.module('../../../backend/src/middleware/authMiddleware.js', {
     namedExports: {
         generateToken: () => '', endSession: async () => {},
-        verifiedTokenClaims: () => null, getSessionOidc: async () => ({}),
+        verifiedTokenClaims: () => null, getSessionOidc: async () => ({}), SESSION_MAX_SECONDS: 12 * 3600,
     },
 });
 mock.module('../../../backend/src/auth/accountRefresh.js', {

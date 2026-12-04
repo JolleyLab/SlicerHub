@@ -27,7 +27,21 @@ export const UI_COLOR_SCHEMES = {
         statusSuccessFg: '#0b5c38',
         statusSuccessBorder: '#2f8f63',
         // Warning text on panels/page: 7.1:1 on #ffffff, 6.4:1 on #ecf4f9
-        statusWarningFg: '#92400e'
+        statusWarningFg: '#92400e',
+        // Collapsed procedure-mode tab, on the primary nav bar: normal, ≤ 10 min left, ≤ 5 min left.
+        // Ratios are text / fill against primary / border on #ecf4f9 (the fills alone are ~1.5:1 there).
+        // Normal: 6.5 / 6.5 / 7.9.
+        procedureTab: '#b8cfe0',
+        onProcedureTab: '#074174',
+        procedureTabBorder: '#224f6b',
+        // Soon: 8.9 / 6.0 / 6.4.
+        procedureSoon: '#e3c178',
+        onProcedureSoon: '#3d1d02',
+        procedureSoonBorder: '#92400e',
+        // Ending: 8.0 / 5.9 / 4.7.
+        procedureEnding: '#f4b4ac',
+        onProcedureEnding: '#5c0a0a',
+        procedureEndingBorder: '#c43c32'
     },
     dark: {
         // Same hierarchy as light (shared page base + lifted panels), cooler slate-indigo.
@@ -56,7 +70,20 @@ export const UI_COLOR_SCHEMES = {
         statusSuccessFg: '#b6f0cf',
         statusSuccessBorder: '#3d9a6a',
         // Warning text on panels/page: 12.0:1 on #161b22, 13.6:1 on #090b14
-        statusWarningFg: '#fcd34d'
+        statusWarningFg: '#fcd34d',
+        // Procedure-mode tab (see light): text / fill against primary. Fills stand ≥ 7:1 off
+        // the page, so borders match the fill. Normal: 7.8 / 4.3.
+        procedureTab: '#8fa3d4',
+        onProcedureTab: '#090b14',
+        procedureTabBorder: '#8fa3d4',
+        // Soon: 7.6 / 5.4 (dimmer than light, for less glare).
+        procedureSoon: '#d9b15f',
+        onProcedureSoon: '#3d1d02',
+        procedureSoonBorder: '#d9b15f',
+        // Ending: 7.4 / 4.3.
+        procedureEnding: '#e88a80',
+        onProcedureEnding: '#2a0808',
+        procedureEndingBorder: '#e88a80'
     }
 };
 

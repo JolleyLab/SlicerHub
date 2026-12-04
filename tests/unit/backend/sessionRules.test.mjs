@@ -45,21 +45,22 @@ mock.module('../../../backend/src/services/appUserGate.js', {
     namedExports: { isAppUserGateReady: () => false },
 });
 
-// The middleware starts an hourly session-cleanup interval at import; let it not keep the
+// The middleware starts a session-cleanup interval at import; let it not keep the
 // test process alive.
 const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); timer.unref?.(); return timer; };
 
 const jwt = (await import('../../../backend/node_modules/jsonwebtoken/index.js')).default;
 const { authenticateToken, applyBackchannelLogout, verifiedTokenClaims, endExpiredSessions, endExpiredSessionsBeforeSignIn } = await import('../../../backend/src/middleware/authMiddleware.js');
-const { destroyAppSession } = await import('../../../backend/src/auth/session.js');
+const { destroyAppSession, issueAppSession } = await import('../../../backend/src/auth/session.js');
 const { resolveProcedureRequest } = await import('../../../backend/src/auth/procedureMode.js');
 
 const now = () => Date.now();
-function session({ lastActivityMinutesAgo = 1, procedureUntil = null, signedInHoursAgo = 0 } = {}) {
+const ranOut = () => new Date(now() - 1000).toISOString(); // procedure mode just ended
+function session({ lastActivityMinutesAgo = 1, procedureUntil = null, signedInHoursAgo = 0, expiresIn = '30d' } = {}) {
     const jti = crypto.randomUUID();
     const iat = Math.floor((now() - signedInHoursAgo * 3600 * 1000) / 1000);
-    const token = jwt.sign({ userId: 'u1', username: 'u', role: 'user', iat }, process.env.JWT_SECRET, { expiresIn: '30d', jwtid: jti });
+    const token = jwt.sign({ userId: 'u1', username: 'u', role: 'user', iat }, process.env.JWT_SECRET, { expiresIn, jwtid: jti });
     rows.set(jti, {
         id: 7,
         kc_sid: `kc-${jti}`,
@@ -109,12 +110,33 @@ test('procedure mode: no idle timeout and no 12 h limit while it lasts', async (
     assert.equal(req.user.procedureUntil, until);
 });
 
-test('when procedure mode runs out the session ends (the workstation is not left signed in)', async () => {
-    const { token, jti } = session({ procedureUntil: new Date(now() - 1000).toISOString() });
+test('when procedure mode runs out the session ends, even with recent use (the workstation is not left signed in)', async () => {
+    const { token, jti } = session({ lastActivityMinutesAgo: 1, procedureUntil: ranOut() });
     const { err } = await run(token);
     assert.equal(err?.code, 'PROCEDURE_MODE_ENDED');
     assert.equal(rows.has(jti), false);
     assert.deepEqual(endedKcSessions, [`kc-${jti}`]);
+});
+
+// Recording procedure_mode_end / ran_out on each of these is the store's job (sessionStore.test.mjs).
+test('a session whose token runs out with procedure mode still ends', async () => {
+    // A procedure mode of 12 h or more: the token runs out with it.
+    const expired = session({ signedInHoursAgo: 13, procedureUntil: ranOut(), expiresIn: '13h' });
+    assert.equal((await run(expired.token)).err?.statusCode, 401);
+    assert.equal(rows.has(expired.jti), false);
+});
+
+test('the session token lasts 12 h, or until procedure mode ends if later', async () => {
+    const lifetimeHours = async (options) => {
+        const res = { cookie() {} };
+        const { sessionPayload } = await issueAppSession({}, res, { id: 'u1', username: 'u', role: 'user' }, options);
+        return (sessionPayload.exp * 1000 - now()) / 3600e3;
+    };
+    const inHours = (h) => new Date(now() + h * 3600e3).toISOString();
+    assert.ok(Math.abs(await lifetimeHours({}) - 12) < 0.01, 'normal session');
+    // Ending a short procedure mode early must not sign out at its original end time.
+    assert.ok(Math.abs(await lifetimeHours({ procedureUntil: inHours(1) }) - 12) < 0.01, 'short procedure mode');
+    assert.ok(Math.abs(await lifetimeHours({ procedureUntil: inHours(20) }) - 20) < 0.01, 'procedure mode past 12 h');
 });
 
 test('procedure mode requires the acknowledgment and is capped at the site maximum (24 h hard cap)', () => {

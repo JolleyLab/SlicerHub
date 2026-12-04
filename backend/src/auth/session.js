@@ -8,7 +8,8 @@ import {
     generateToken,
     endSession,
     verifiedTokenClaims,
-    getSessionOidc
+    getSessionOidc,
+    SESSION_MAX_SECONDS
 } from '../middleware/authMiddleware.js';
 import { insertSession } from './sessionStore.js';
 
@@ -61,10 +62,11 @@ export async function issueAppSession(req, res, user, options = null) {
         issuedAt = null,
     } = carried;
 
-    // Procedure mode: the token lives until the procedure ends; otherwise SESSION_MAX_HOURS.
+    // The token lives SESSION_MAX_HOURS, or until procedure mode ends if later, so ending
+    // procedure mode early doesn't cut the session short; authenticateToken applies the rules.
     const procedureMs = procedureUntil ? Date.parse(procedureUntil) : null;
     const expiresInSeconds = procedureMs
-        ? Math.max(60, Math.ceil((procedureMs - (issuedAt ? issuedAt * 1000 : Date.now())) / 1000))
+        ? Math.max(SESSION_MAX_SECONDS, Math.ceil((procedureMs - (issuedAt ? issuedAt * 1000 : Date.now())) / 1000))
         : null;
     const token = generateToken(user, { expiresInSeconds, issuedAt });
     const decoded = jwt.decode(token);
