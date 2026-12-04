@@ -6,12 +6,12 @@
 import jwt from 'jsonwebtoken';
 import {
     generateToken,
-    storeSession,
     endSession,
-    decodeToken,
+    verifiedTokenClaims,
     getSessionOidc,
     SESSION_MAX_SECONDS
 } from '../middleware/authMiddleware.js';
+import { insertSession } from './sessionStore.js';
 
 const DEFAULT_COOKIE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
@@ -51,9 +51,9 @@ export function clearAuthCookie(res) {
  *
  * @returns {{ user: object, token: string, sessionPayload: { jti: string, exp: number } }}
  */
-export function issueAppSession(req, res, user, options = null) {
+export async function issueAppSession(req, res, user, options = null) {
     const carried = options || {
-        ...getSessionOidc(req.user?.jti),
+        ...(await getSessionOidc(req.user?.jti)),
         issuedAt: req.user?.iat || null,
     };
     const {
@@ -73,7 +73,8 @@ export function issueAppSession(req, res, user, options = null) {
     const expiresAt = new Date(decoded.exp * 1000).toISOString();
 
     // No user agent: nothing reads it, so it is not stored (privacy minimization).
-    storeSession(user.id, decoded.jti, expiresAt, null, {
+    await insertSession({
+        userId: user.id, tokenJti: decoded.jti, expiresAt,
         kcSid, idTokenEnc,
         procedureUntil: procedureMs ? new Date(procedureMs).toISOString() : null,
         procedureOpenEnded,
@@ -108,22 +109,19 @@ export function issueAppSession(req, res, user, options = null) {
 }
 
 /**
- * Invalidate current browser session if present.
+ * Invalidate current browser session if present. The cookie is cleared even if the row
+ * can't be deleted; the row then ends at its idle or 12 h limit.
  * @returns {string|null} jti that was cleared
  */
-export function destroyAppSession(req, res) {
+export async function destroyAppSession(req, res) {
     const authHeader = req.headers['authorization'];
     const token = (authHeader && authHeader.split(' ')[1]) || req.cookies?.token;
-    let jti = null;
-
-    if (token) {
-        const decoded = decodeToken(token);
-        if (decoded?.jti) {
-            jti = decoded.jti;
-            endSession(decoded.jti);
-        }
-    }
-
+    const jti = verifiedTokenClaims(token)?.jti || null;
     clearAuthCookie(res);
+    if (jti) {
+        await endSession(jti).catch((err) => {
+            console.warn('[auth] Sign-out could not delete the session row:', err?.message);
+        });
+    }
     return jti;
 }

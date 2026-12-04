@@ -11,8 +11,6 @@ export default function featuresRoutes(app) {
             slicerWebLatest: config.slicerWeb.isLatestAvailable(),
             /** The channel a "Default" SlicerWeb choice opens (when latest is available). */
             slicerWebDefaultChannel: config.slicerWeb.defaultChannel === 'latest' ? 'latest' : 'stable',
-            /** Set ENABLE_MY_FILES=false to hide My Files from the sidebar. Default: true. */
-            myFiles: Boolean(config.myFiles.enabled),
             auth: getPublicAuthConfig()
         });
     }));

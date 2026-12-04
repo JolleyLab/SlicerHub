@@ -17,7 +17,7 @@ All secrets live in the repo's `.env` file, next to the other settings. Git igno
 | `AUTH_TOKEN_KEY` | bootstrap | encrypts the ID token stored with each session |
 | `KEYCLOAK_CLIENT_SECRET` | `setup-keycloak.mjs` | the backend's sign-in client |
 | `JWT_SECRET` | you, in production | outside production, if unset, the backend generates one and keeps it in its data volume |
-| SMTP / Resend keys, `CLOUDFLARED_TUNNEL_TOKEN`, `GPU_CREDENTIALS_KEY`, `TRAME_SYNC_TOKEN`, `VNC_PASSWORD` | you, when you turn on that feature | see `.env.example` |
+| SMTP / Resend keys, `CLOUDFLARED_TUNNEL_TOKEN`, `VNC_PASSWORD` | you, when you turn on that feature | see `.env.example` |
 
 The list bootstrap generates is in `scripts/lib/secrets.mjs`. To add a secret, add it to `.env.example`. If every install needs it, also add it to that list.
 
@@ -28,7 +28,7 @@ Database passwords only take effect when a database volume is first created. If 
 - Never commit `.env`, paste it into chat or tickets, or share it on screen.
 - On a server, only its owner should be able to read it: `chmod 600 .env` (bootstrap does this on Linux and macOS).
 - Each server has its own `.env` with its own values. Don't copy a laptop's `.env` to a server.
-- On a server others can reach, nothing should be on a public default. Bootstrap warns if a database or Keycloak admin password is. With `NODE_ENV=production`, the backend refuses to start without a strong `JWT_SECRET`, `GPU_CREDENTIALS_KEY` and `TRAME_SYNC_TOKEN`.
+- On a server others can reach, nothing should be on a public default. Bootstrap warns if a database or Keycloak admin password is. With `NODE_ENV=production`, the backend refuses to start without a strong `JWT_SECRET` and an `AUTH_TOKEN_KEY`.
 - Back up a server's `.env` the same way as its database backups, and keep it as protected as they are. Without it, the databases can't be opened and existing sessions can't be decrypted.
 
 ## Changing a secret

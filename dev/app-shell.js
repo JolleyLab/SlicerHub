@@ -1,19 +1,15 @@
 import { LitElement, html } from 'lit-element';
 import { appShellStyles } from './app-shell.styles.js';
 import { buttonStyles } from './styles/buttons.js';
-import { utilStyles } from './styles/utils.js';
 import { API_URL } from './config.js';
 import { t } from './i18n/index.js';
 import {
   APP_VIEWS,
   DEFAULT_APP_VIEW,
-  MY_FILES_VISIBLE,
-  MY_PROJECTS_VISIBLE,
-  PROJECT_VIEWS,
   readAppViewFromUrl,
   writeAppViewToUrl
 } from './components/app-views.js';
-import { loadAppFeatures, areAppFeaturesLoaded } from './services/features.js';
+import { loadAppFeatures } from './services/features.js';
 import { setReauthHandler, clearReauthHandler } from './services/reauth.js';
 import { installAuthFetch, uninstallAuthFetch } from './services/authFetch.js';
 import { startActivityTracking, stopActivityTracking, setIdleExempt, markActive, recheckIdleIn } from './services/sessionActivity.js';
@@ -21,17 +17,14 @@ import { getSessionState, setSessionState } from './services/sessionState.js';
 import './components/session-reauth-dialog.js';
 import './components/procedure-mode-dialog.js';
 import { noteSignOutReason } from './auth/login-form.js';
+import { takeInTabResult } from './services/keycloakPopup.js';
 import './pages/admin-registrations-page.js';
 import './pages/admin-groups-page.js';
-import './pages/file-manager.js';
 import './components/status-card.js';
-import './MyProjects/myProjectsEmptyState.js';
-import './MyProjects/projectReviewPage.js';
 import './pages/user-settings-page.js';
 import './pages/cases-page.js';
 import './pages/workflows-page.js';
 import './pages/home-page.js';
-import { buildSlicerGuiLoaderUrl, VIEWER_KINDS } from './utils/viewerLaunch.js';
 import {
   installViewerActivityListeners
 } from './utils/viewerActivity.js';
@@ -44,11 +37,6 @@ import { watchSystemColorScheme } from './components/theme.js';
 import './components/app-dialog.js';
 import { hasActiveUploads } from './services/cases.js';
 import { ICON_EXPAND } from './utils/icons.js';
-import {
-  listOwnedGpuBillingSessions,
-  stopProjectGpuBilling,
-  transferProjectGpuBilling
-} from './services/projectGpu.js';
 
 function userDisplayName(user) {
   if (!user) return t('common.guest');
@@ -66,11 +54,10 @@ function userDisplayName(user) {
 /** Views whose page may hold unsaved work, and its element (which has confirmLeave()). */
 const GUARDED_VIEW_PAGES = Object.freeze({
   [APP_VIEWS.SETTINGS]: 'user-settings-page',
-  [APP_VIEWS.PROJECT_REVIEW]: 'project-review-page',
   [APP_VIEWS.WORKFLOWS]: 'workflows-page',
 });
 
-/** Side-menu keys that simply open a page (no case, project or other state to carry). */
+/** Side-menu keys that simply open a page (no case or other state to carry). */
 const PLAIN_MENU_VIEWS = Object.freeze({
   'admin-registrations': APP_VIEWS.ADMIN_REGISTRATIONS,
   'my-groups': APP_VIEWS.MY_GROUPS,
@@ -105,7 +92,7 @@ function procedureBannerText(pm) {
 
 export class SlicerApp extends LitElement {
   static get styles() {
-    return [buttonStyles, utilStyles, appShellStyles];
+    return [buttonStyles, appShellStyles];
   }
 
   static get properties() {
@@ -117,26 +104,12 @@ export class SlicerApp extends LitElement {
       user: { type: Object },
       _signingOut: { type: Boolean },
       currentView: { type: String },
-      selectedProjectId: { type: Number },
-      shareToken:          { type: String },
       // false until the first /api/auth/me answers: the sign-in screen goes straight to
       // Keycloak, so it must not appear for someone who is already signed in.
       _authCheckDone:      { type: Boolean },
       isOrgAdmin: { type: Boolean },
       isRegistrationReviewer: { type: Boolean },
       keycloakSub:            { type: String },
-      shareLoading: { type: Boolean },
-      shareError: { type: String },
-      shareErrorStatus: { type: Number },
-      shareIframeUrl: { type: String },
-      shareFileName: { type: String },
-      shareViewerKind: { type: String },
-      shareReplayStatus: { type: String },
-      logoutBillingBusy: { type: Boolean },
-      logoutBillingMode: { type: String },
-      logoutTransferSession: { type: Object },
-      logoutSoleSessions: { type: Array },
-      logoutBillingAutoSeconds: { type: Number },
       _canGoBack: { type: Boolean },
       _procedureBannerCollapsed: { type: Boolean, state: true },
       // Screen readers: spoken once as each warning stage starts, not at each minute.
@@ -156,40 +129,16 @@ export class SlicerApp extends LitElement {
     this.user = null;
     this._signingOut = false;
     this.currentView = DEFAULT_APP_VIEW;
-    this.selectedProjectId = null;
     this.inactivityTimeout = null;
-    this.shareToken    = new URLSearchParams(window.location.search).get('share')     || '';
     this._dropRetiredLinkParams();
-    this.shareLoading = false;
-    this.shareError = '';
-    this.shareErrorStatus = 0;
-    this.shareIframeUrl = '';
-    this.shareFileName = '';
-    this.shareViewerKind = '';
-    this.shareReplayStatus = '';
-    this.shareReplayPollTimer = null;
-    this.shareReplayAttempts = 0;
-    this.shareReplayInFlight = false;
-    this.logoutBillingBusy = false;
-    this.logoutBillingMode = '';
-    this.logoutTransferSession = null;
-    this.logoutSoleSessions = [];
-    this.logoutBillingAutoSeconds = 0;
     this._canGoBack = false;
     this._navHistory = [];
     this._navigatingBack = false;
-    this._logoutQueueWithOthers = [];
-    this._logoutQueueSole = [];
-    this._logoutBillingAutoTimer = null;
-    this._logoutBillingAutoInterval = null;
-    this._trameHeartbeatInterval = null;
     this._authCheckDone = false;
     this._onPopState = () => this.handlePopState();
 
-    if (!this.shareToken) {
-      this.initializeAppView();
-      this.checkExistingSession();
-    }
+    this.initializeAppView();
+    this.checkExistingSession();
 
     window.addEventListener('popstate', this._onPopState);
   }
@@ -222,32 +171,11 @@ export class SlicerApp extends LitElement {
   async initializeAppView() {
     await loadAppFeatures();
     this.restoreViewFromUrl({ writeBack: false });
-    this.guardProjectViews();
   }
-
-  /**
-   * My Projects is hidden (MY_PROJECTS_VISIBLE): send deep links (?view=projects, project review,
-   * create-project) to Cases, or to the default view until features have loaded.
-   * When visible again, new projects stay Cases-only, so create-project still redirects.
-   */
-  guardProjectViews() {
-    if (!PROJECT_VIEWS.has(this.currentView)) return;
-    if (!MY_PROJECTS_VISIBLE) {
-      this.currentView = areAppFeaturesLoaded() ? APP_VIEWS.CASES : DEFAULT_APP_VIEW;
-      this.selectedProjectId = null;
-      this.syncViewToUrl();
-      return;
-    }
-    if (this.currentView !== APP_VIEWS.CREATE_PROJECT) return;
-    this.currentView = APP_VIEWS.PROJECTS;
-    this.selectedProjectId = null;
-    this.syncViewToUrl();
-  }
-
 
   /**
    * True if leaving the current view is allowed: asks its page (confirmLeave) when it is one that
-   * can hold unsaved work — Settings, a workflow form, or a project review with a migrate running.
+   * can hold unsaved work — Settings or a workflow form.
    */
   confirmLeaveCurrentView() {
     const tag = GUARDED_VIEW_PAGES[this.currentView];
@@ -267,29 +195,15 @@ export class SlicerApp extends LitElement {
   }
 
   restoreViewFromUrl({ writeBack = true } = {}) {
-    if (this.shareToken) return;
-    const { currentView, selectedProjectId } = readAppViewFromUrl();
-    if (currentView === APP_VIEWS.PROJECT_REVIEW && selectedProjectId) {
-      this.currentView = APP_VIEWS.PROJECT_REVIEW;
-      this.selectedProjectId = selectedProjectId;
-    } else if (currentView && currentView !== APP_VIEWS.PROJECT_REVIEW) {
-      this.currentView = currentView;
-      this.selectedProjectId = null;
-    } else {
-      this.currentView = DEFAULT_APP_VIEW;
-      this.selectedProjectId = null;
-    }
-    this.guardProjectViews();
+    this.currentView = readAppViewFromUrl().currentView || DEFAULT_APP_VIEW;
     if (writeBack) {
       this.syncViewToUrl();
     }
   }
 
   syncViewToUrl({ replace = true, clearDeepLink = false } = {}) {
-    if (this.shareToken) return;
     writeAppViewToUrl({
       currentView: this.currentView,
-      selectedProjectId: this.selectedProjectId,
       replace,
       clearDeepLink
     });
@@ -297,13 +211,14 @@ export class SlicerApp extends LitElement {
 
 
   /**
-   * Links from emails sent before sign-up, reset and invites moved to Keycloak
-   * (?register= ?reset= ?invite= ?kc-invite=) no longer do anything: drop them, so the
-   * person lands on the normal sign-in (with "Forgot your password?" there).
+   * Links that no longer do anything are dropped, so the person lands on the normal app:
+   * emails sent before sign-up, reset and invites moved to Keycloak (?register= ?reset=
+   * ?invite= ?kc-invite=), My Files share links (?share=, all expired) and My Projects
+   * pages (?projectId=).
    */
   _dropRetiredLinkParams() {
     const url = new URL(window.location.href);
-    const retired = ['register', 'reset', 'invite', 'kc-invite'].filter((k) => url.searchParams.has(k));
+    const retired = ['register', 'reset', 'invite', 'kc-invite', 'share', 'projectId'].filter((k) => url.searchParams.has(k));
     if (!retired.length) return;
     retired.forEach((k) => url.searchParams.delete(k));
     history.replaceState(null, '', `${url.pathname}${url.searchParams.toString() ? `?${url.searchParams}` : ''}${url.hash}`);
@@ -327,6 +242,10 @@ export class SlicerApp extends LitElement {
         this.keycloakSub = data.keycloakSub || null;
         await hydrateUserPreferencesFromUser(this.user);
         this.startInactivityTimer();
+        // Back from starting procedure mode in this tab (popup blocked): on success the banner
+        // shows; otherwise reopen the dialog with the reason.
+        const procedure = takeInTabResult('procedure');
+        if (procedure && !procedure.ok) this._openProcedureModeDialog({ failureCode: procedure.code });
         this._authCheckDone = true;
         this._syncAuthThemeWatch();
         return;
@@ -395,7 +314,6 @@ export class SlicerApp extends LitElement {
       || type === 'case_invite_pending'
       || type === 'case_invite_accepted';
     const workflowsTab = e.detail?.workflowsTab || null; // a workflow request: the Workflows panel
-    this.selectedProjectId = null;
     this.currentView = APP_VIEWS.CASES;
     const url = new URL(window.location.href);
     url.searchParams.set('view', 'cases');
@@ -423,52 +341,25 @@ export class SlicerApp extends LitElement {
 
   openSettingsFlow() {
     if (this.currentView !== APP_VIEWS.SETTINGS && !this.confirmLeaveCurrentView()) return;
-    this.selectedProjectId = null;
     this.currentView = APP_VIEWS.SETTINGS;
     this.syncViewToUrl();
   }
 
-  openProjectReviewFlow(e) {
-    if (!MY_PROJECTS_VISIBLE) return;
-    const projectId = Number(e.detail?.projectId);
-    if (!Number.isInteger(projectId) || projectId <= 0) return;
-    this.selectedProjectId = projectId;
-    this.currentView = APP_VIEWS.PROJECT_REVIEW;
-    this.syncViewToUrl({ replace: false });
-  }
-
-  handleProjectsMenuSelection(e) {
+  handleMenuSelection(e) {
     if (!this.confirmLeaveCurrentView()) return;
     const selectedKey = e.detail?.selectedKey;
     if (selectedKey === 'home') {
-      this.selectedProjectId = null;
       this.currentView = APP_VIEWS.HOME;
-      this.syncViewToUrl();
-      return;
-    }
-    if (selectedKey === 'my-files') {
-      if (!MY_FILES_VISIBLE) return;
-      this.selectedProjectId = null;
-      this.currentView = APP_VIEWS.FILES;
-      this.syncViewToUrl();
-      return;
-    }
-    if (selectedKey === 'my-projects') {
-      if (!MY_PROJECTS_VISIBLE) return;
-      this.selectedProjectId = null;
-      this.currentView = APP_VIEWS.PROJECTS;
       this.syncViewToUrl();
       return;
     }
     const plainView = PLAIN_MENU_VIEWS[selectedKey];
     if (plainView) {
-      this.selectedProjectId = null;
       this.currentView = plainView;
       this.syncViewToUrl();
       return;
     }
     if (selectedKey === 'cases') {
-      this.selectedProjectId = null;
       this.currentView = APP_VIEWS.CASES;
       const caseId = e.detail?.caseId ? String(e.detail.caseId).trim() : '';
       if (caseId) {
@@ -490,7 +381,7 @@ export class SlicerApp extends LitElement {
   }
 
   /**
-   * Session guards while signed in (docs/redirect-login-and-sessions-design.md, "Sessions"):
+   * Session guards while signed in (docs/auth.md, "Sessions"):
    *   - real use (page + same-origin viewer frames) is reported to the server; after the
    *     idle limit in every tab the page is hidden behind the sign-in dialog (work stays in memory);
    *   - any 401 opens that dialog and retries the request after signing in;
@@ -599,10 +490,10 @@ export class SlicerApp extends LitElement {
     this._procedureEnding = true;
     setSessionState({ procedureMode: { active: false } });
     noteSignOutReason('procedure_mode_ended');
-    this.performLogout().finally(() => { this._procedureEnding = false; });
+    this.performLogout({ quiet: true }).finally(() => { this._procedureEnding = false; });
   }
 
-  _openProcedureModeDialog() {
+  _openProcedureModeDialog({ failureCode = null } = {}) {
     const settings = getSessionState().procedureSettings || {};
     if (!settings.enabled) return;
     if (!this._procedureDialog) {
@@ -617,7 +508,8 @@ export class SlicerApp extends LitElement {
     const dialog = this._procedureDialog;
     dialog.defaultHours = settings.defaultHours || 8;
     dialog.maxHours = settings.maxHours || 24;
-    dialog.open();
+    if (failureCode) dialog.showFailure(failureCode);
+    else dialog.open();
   }
 
   async _endProcedureMode() {
@@ -744,268 +636,36 @@ export class SlicerApp extends LitElement {
     `;
   }
 
-  /**
-   * Explicit logout (menu button). If the user owns remote GPU billing, remind them
-   * to transfer or stop before signing out.
-   */
+  /** Explicit logout (menu button). */
   async handleLogout() {
-    if (this.logoutBillingBusy || this.logoutBillingMode) return;
     if (!this.confirmLeaveCurrentView()) return;
     if (hasActiveUploads() && !confirm(t('uploads.confirmLogout'))) return;
+    await this.performLogout();
+  }
 
+  /**
+   * Sign out once: a second click (or idle / procedure end) while signing out does nothing.
+   * quiet (procedure mode ran out, nobody chose to sign out): end the Keycloak sign-in through
+   * Keycloak only when it won't ask "Do you want to log out?" (we still have the ID token, e.g.
+   * the page was awake). Otherwise the server ends it: at sign-out, or in the expired-session
+   * cleanup if the page slept past the end.
+   */
+  async performLogout({ quiet = false } = {}) {
+    if (this._loggingOut) return;
+    this._loggingOut = true;
     try {
-      const data = await listOwnedGpuBillingSessions();
-      const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
-      if (!sessions.length) {
-        await this.performLogout();
-        return;
-      }
-
-      this._logoutQueueWithOthers = sessions.filter((s) => s.othersActive);
-      this._logoutQueueSole = sessions.filter((s) => !s.othersActive);
-      this.advanceLogoutBillingFlow();
-    } catch (err) {
-      console.warn('Owned billing check on logout failed:', err?.message || err);
-      await this.performLogout();
-    }
-  }
-
-  advanceLogoutBillingFlow() {
-    if (this._logoutQueueWithOthers.length > 0) {
-      this.logoutTransferSession = this._logoutQueueWithOthers[0];
-      this.logoutSoleSessions = [];
-      this.logoutBillingMode = 'transfer';
-      this.openLogoutBillingDialog();
-      return;
-    }
-    if (this._logoutQueueSole.length > 0) {
-      this.logoutTransferSession = null;
-      this.logoutSoleSessions = [...this._logoutQueueSole];
-      this.logoutBillingMode = 'sole';
-      this.openLogoutBillingDialog();
-      return;
-    }
-    this.clearLogoutBillingState();
-    this.performLogout();
-  }
-
-  openLogoutBillingDialog() {
-    this.startLogoutBillingAutoTimer();
-    requestAnimationFrame(() => {
-      this.renderRoot?.querySelector('#logout-billing-dialog')?.openDialog?.();
-    });
-  }
-
-  closeLogoutBillingDialog() {
-    this.clearLogoutBillingAutoTimer();
-    this.renderRoot?.querySelector('#logout-billing-dialog')?.closeDialog?.();
-  }
-
-  clearLogoutBillingState() {
-    this.clearLogoutBillingAutoTimer();
-    this.logoutBillingBusy = false;
-    this.logoutBillingMode = '';
-    this.logoutTransferSession = null;
-    this.logoutSoleSessions = [];
-    this.logoutBillingAutoSeconds = 0;
-    this._logoutQueueWithOthers = [];
-    this._logoutQueueSole = [];
-  }
-
-  /** 2 minutes — if the user walks away after clicking log out, auto transfer or stop. */
-  static get LOGOUT_BILLING_AUTO_MS() {
-    return 2 * 60 * 1000;
-  }
-
-  clearLogoutBillingAutoTimer() {
-    if (this._logoutBillingAutoTimer) {
-      clearTimeout(this._logoutBillingAutoTimer);
-      this._logoutBillingAutoTimer = null;
-    }
-    if (this._logoutBillingAutoInterval) {
-      clearInterval(this._logoutBillingAutoInterval);
-      this._logoutBillingAutoInterval = null;
-    }
-    this.logoutBillingAutoSeconds = 0;
-  }
-
-  startLogoutBillingAutoTimer() {
-    this.clearLogoutBillingAutoTimer();
-    const totalMs = this.constructor.LOGOUT_BILLING_AUTO_MS;
-    const deadline = Date.now() + totalMs;
-    this.logoutBillingAutoSeconds = Math.ceil(totalMs / 1000);
-
-    this._logoutBillingAutoInterval = setInterval(() => {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      this.logoutBillingAutoSeconds = left;
-      if (left <= 0) {
-        clearInterval(this._logoutBillingAutoInterval);
-        this._logoutBillingAutoInterval = null;
-      }
-    }, 1000);
-
-    this._logoutBillingAutoTimer = setTimeout(() => {
-      this._logoutBillingAutoTimer = null;
-      this.handleLogoutBillingAutoDefault();
-    }, totalMs);
-  }
-
-  get logoutBillingAutoHint() {
-    const secs = this.logoutBillingAutoSeconds;
-    if (!secs || this.logoutBillingBusy) return '';
-    const action = this.logoutBillingMode === 'transfer'
-      ? (this.logoutTransferSession?.transferTarget ? 'transfer ownership' : 'stop billing')
-      : t('gpu.stopBillingAndLogOutAction');
-    const time = secs >= 60
-      ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
-      : `${secs}s`;
-    return `If you walk away, we’ll ${action} automatically in ${time}.`;
-  }
-
-  async handleLogoutBillingAutoDefault() {
-    if (this.logoutBillingBusy || !this.logoutBillingMode) return;
-    this.clearLogoutBillingAutoTimer();
-    if (this.logoutBillingMode === 'transfer') {
-      if (this.logoutTransferSession?.transferTarget) {
-        await this.handleLogoutTransfer();
-      } else {
-        await this.handleLogoutStopAnyway();
-      }
-      return;
-    }
-    if (this.logoutBillingMode === 'sole') {
-      await this.handleLogoutStopAllSole();
-    }
-  }
-
-  cancelLogoutBilling() {
-    this.closeLogoutBillingDialog();
-    this.clearLogoutBillingState();
-  }
-
-  get logoutTransferImpactNames() {
-    const users = this.logoutTransferSession?.activeUsers || [];
-    return users.map((u) => u.username || t('gpu.userId', { id: u.userId })).join(', ');
-  }
-
-  get logoutTransferLabel() {
-    const target = this.logoutTransferSession?.transferTarget;
-    if (!target) return t('gpu.transferOwnership');
-    return t('gpu.transferTo', { user: target.username || t('gpu.userId', { id: target.userId }) });
-  }
-
-  async handleLogoutTransfer() {
-    const session = this.logoutTransferSession;
-    if (!session?.projectId || this.logoutBillingBusy) return;
-    this.clearLogoutBillingAutoTimer();
-    this.logoutBillingBusy = true;
-    try {
-      await transferProjectGpuBilling(session.projectId);
-      this._logoutQueueWithOthers = this._logoutQueueWithOthers.filter(
-        (s) => s.projectId !== session.projectId
-      );
-      this.closeLogoutBillingDialog();
-      this.logoutBillingBusy = false;
-      this.advanceLogoutBillingFlow();
-    } catch (err) {
-      console.error('Logout transfer failed:', err);
-      this.logoutBillingBusy = false;
-      this.startLogoutBillingAutoTimer();
-      window.alert(err.message || t('gpu.unableTransfer'));
-    }
-  }
-
-  async handleLogoutStopAnyway() {
-    const session = this.logoutTransferSession;
-    if (!session?.projectId || this.logoutBillingBusy) return;
-    this.clearLogoutBillingAutoTimer();
-    this.logoutBillingBusy = true;
-    try {
-      await stopProjectGpuBilling(session.projectId, { acknowledgeImpact: true });
-      this._logoutQueueWithOthers = this._logoutQueueWithOthers.filter(
-        (s) => s.projectId !== session.projectId
-      );
-      this.closeLogoutBillingDialog();
-      this.logoutBillingBusy = false;
-      this.advanceLogoutBillingFlow();
-    } catch (err) {
-      console.error('Logout stop billing failed:', err);
-      this.logoutBillingBusy = false;
-      this.startLogoutBillingAutoTimer();
-      window.alert(err.message || t('gpu.unableStop'));
-    }
-  }
-
-  async handleLogoutStopProject(projectId) {
-    if (!projectId || this.logoutBillingBusy) return;
-    this.clearLogoutBillingAutoTimer();
-    this.logoutBillingBusy = true;
-    try {
-      await stopProjectGpuBilling(projectId, { acknowledgeImpact: true });
-      this._logoutQueueSole = this._logoutQueueSole.filter((s) => s.projectId !== projectId);
-      this.logoutSoleSessions = [...this._logoutQueueSole];
-      if (!this.logoutSoleSessions.length) {
-        this.closeLogoutBillingDialog();
-        this.logoutBillingBusy = false;
-        this.advanceLogoutBillingFlow();
-        return;
-      }
-      this.startLogoutBillingAutoTimer();
-    } catch (err) {
-      console.error('Logout stop project failed:', err);
-      this.startLogoutBillingAutoTimer();
-      window.alert(err.message || t('gpu.unableStop'));
+      await this._signOut({ quiet });
     } finally {
-      this.logoutBillingBusy = false;
+      this._loggingOut = false;
     }
   }
 
-  async handleLogoutStopAllSole() {
-    if (this.logoutBillingBusy || !this.logoutSoleSessions.length) return;
-    this.clearLogoutBillingAutoTimer();
-    this.logoutBillingBusy = true;
-    const remaining = [];
-    for (const session of this._logoutQueueSole) {
-      try {
-        await stopProjectGpuBilling(session.projectId, { acknowledgeImpact: true });
-      } catch (err) {
-        console.error('Logout stop-all failed for project', session.projectId, err);
-        remaining.push(session);
-      }
-    }
-    this._logoutQueueSole = remaining;
-    this.logoutSoleSessions = [...remaining];
-    this.logoutBillingBusy = false;
-    if (remaining.length) {
-      this.startLogoutBillingAutoTimer();
-      window.alert(t('gpu.someCouldNotStop'));
-      return;
-    }
-    this.closeLogoutBillingDialog();
-    this.advanceLogoutBillingFlow();
-  }
-
-  handleLogoutLeaveBillingRunning() {
-    this.closeLogoutBillingDialog();
-    this.clearLogoutBillingState();
-    this.performLogout();
-  }
-
-  async performLogout() {
+  async _signOut({ quiet = false } = {}) {
     // Guards off first: the sign-out calls below may hit an already-ended session, and
     // that must not pop up the "sign in again" dialog.
     this.stopSessionTimers();
     let keycloakLogoutUrl = null;
     try {
-      // Stop any running containers before logout
-      await fetch(`${API_URL}/api/containers/stop`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        credentials: 'include'
-      }).catch(err => console.log('Container cleanup on logout:', err.message));
-
       // Call logout API (this clears the cookie). Sessions from Keycloak redirect login
       // also get a logoutUrl that ends the Keycloak sign-in; we go there last.
       const res = await fetch(`${API_URL}/api/auth/logout`, {
@@ -1013,7 +673,8 @@ export class SlicerApp extends LitElement {
         credentials: 'include'
       });
       const data = await res.json().catch(() => null);
-      keycloakLogoutUrl = typeof data?.logoutUrl === 'string' ? data.logoutUrl : null;
+      const url = typeof data?.logoutUrl === 'string' ? data.logoutUrl : null;
+      keycloakLogoutUrl = quiet && data?.logoutAsksFirst === true ? null : url;
     } catch (err) {
       console.error('Logout error:', err);
     }
@@ -1027,14 +688,10 @@ export class SlicerApp extends LitElement {
     this._navHistory = [];
     this._canGoBack = false;
     clearCachedUserPreferences();
-    this.clearLogoutBillingState();
 
     // Stop inactivity timer
     this.stopSessionTimers();
     this._syncAuthThemeWatch();
-
-    // Cleanup any running containers
-    await this.cleanupContainer();
 
     // SlicerWeb's extensions and autosaved scenes live in this browser, not the account
     await clearSlicerWebStorage();
@@ -1058,16 +715,6 @@ export class SlicerApp extends LitElement {
     this._onProcedureModeRequest = () => this._openProcedureModeDialog();
     this.addEventListener('procedure-mode-request', this._onProcedureModeRequest);
     this._syncAuthThemeWatch();
-    if (this.shareToken) {
-      this.launchSharedViewer();
-      return;
-    }
-    // Cleanup any existing containers when page loads
-    if (this.isAuthenticated) {
-      this.cleanupContainer();
-    }
-
-    // Don't cleanup on main page unload anymore - only when Trame window closes
   }
 
   disconnectedCallback() {
@@ -1084,7 +731,6 @@ export class SlicerApp extends LitElement {
       window.removeEventListener('popstate', this._onPopState);
     }
     this._stopAuthThemeWatch();
-    this.stopSharedReplayPolling();
     super.disconnectedCallback();
   }
 
@@ -1106,76 +752,7 @@ export class SlicerApp extends LitElement {
     }
   }
 
-  async cleanupContainer() {
-    if (!this.isAuthenticated) return;
-
-    try {
-      await fetch(`${API_URL}/api/containers/stop`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        credentials: 'include'
-      });
-      console.log("Cleaned up existing container");
-    } catch (err) {
-      // Ignore errors - container might not exist
-    }
-  }
-
   render() {
-    if (this.shareToken) {
-      if (this.shareLoading) {
-        return html`<div class="auth-container">${t('share.loadingViewer')}</div>`;
-      }
-      if (this.shareError) {
-        const requiresSignIn = this.shareErrorStatus === 403 && this.shareError.toLowerCase().includes('sign in');
-        const signInUrl = `${window.location.pathname}${window.location.search}`;
-        return html`
-          <div class="auth-container">
-            <status-card
-              tone="error"
-              title=${t('share.unableOpen')}
-              .message=${this.shareError}
-            >
-              ${requiresSignIn ? html`
-                <button
-                  slot="actions"
-                  class="primary"
-                  @click=${() => { window.location.href = `${API_URL}/api/auth/login/start?returnTo=${encodeURIComponent(signInUrl)}`; }}
-                >
-                  Sign in and retry
-                </button>
-              ` : ''}
-              <button
-                slot="actions"
-                @click=${() => this.launchSharedViewer()}
-              >
-                Try again
-              </button>
-              <button
-                slot="actions"
-                @click=${() => { window.location.href = '/'; }}
-              >
-                Back to app
-              </button>
-            </status-card>
-          </div>
-        `;
-      }
-      return html`
-        <div class="header">
-          <div class="user-info">
-            <span class="user-name">${this.shareViewerKind === VIEWER_KINDS.SLICER_GUI
-          ? t('share.simplifiedHeader', { file: this.shareFileName || t('share.fileFallback') })
-          : t('share.readonlyHeader', { file: this.shareFileName || t('share.fileFallback') })}</span>
-            ${this.shareReplayStatus ? html`<span style="margin-left:10px; color:#666; font-size:12px;">${this.shareReplayStatus}</span>` : ''}
-          </div>
-        </div>
-        <iframe src="${this.shareIframeUrl}" @load=${this.handleSharedIframeLoad}></iframe>
-      `;
-    }
-
     // Signed out: Keycloak's sign-in page (login-form goes there unless it has a message).
     // Wait for the first session check, and don't start a sign-in while signing out.
     if (!this.isAuthenticated) {
@@ -1218,42 +795,11 @@ export class SlicerApp extends LitElement {
           .avatarUrl=${this.user?.avatarUrl || ''}
           .isOrgAdmin=${this.isOrgAdmin}
           .isRegistrationReviewer=${this.isRegistrationReviewer}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
+          @menu-selection-change=${this.handleMenuSelection}
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
           @pending-registrations-request=${() => { this.currentView = APP_VIEWS.ADMIN_REGISTRATIONS; this.syncViewToUrl(); }}
         ></home-page>
-      ` : ''}
-      ${MY_FILES_VISIBLE && this.currentView === APP_VIEWS.FILES ? html`
-        <file-manager
-          .username=${userDisplayName(this.user)}
-          .avatarUrl=${this.user?.avatarUrl || ''}
-          .isOrgAdmin=${this.isOrgAdmin}
-          .isRegistrationReviewer=${this.isRegistrationReviewer}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
-          @settings-request=${this.openSettingsFlow}
-          @logout-request=${this.handleLogout}
-        ></file-manager>
-      ` : ''}
-      ${this.currentView === APP_VIEWS.PROJECTS ? html`
-        <my-projects-landing-page
-          .username=${userDisplayName(this.user)}
-          .avatarUrl=${this.user?.avatarUrl || ''}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
-          @project-selected=${this.openProjectReviewFlow}
-          @settings-request=${this.openSettingsFlow}
-          @logout-request=${this.handleLogout}
-        ></my-projects-landing-page>
-      ` : ''}
-      ${this.currentView === APP_VIEWS.PROJECT_REVIEW ? html`
-        <project-review-page
-          .username=${userDisplayName(this.user)}
-          .avatarUrl=${this.user?.avatarUrl || ''}
-          .projectId=${this.selectedProjectId}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
-          @settings-request=${this.openSettingsFlow}
-          @logout-request=${this.handleLogout}
-        ></project-review-page>
       ` : ''}
       ${this.currentView === APP_VIEWS.SETTINGS ? html`
         <user-settings-page
@@ -1262,7 +808,7 @@ export class SlicerApp extends LitElement {
           .user=${this.user}
           .isOrgAdmin=${this.isOrgAdmin}
           .isRegistrationReviewer=${this.isRegistrationReviewer}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
+          @menu-selection-change=${this.handleMenuSelection}
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
           @profile-updated=${this.handleProfileUpdated}
@@ -1274,7 +820,7 @@ export class SlicerApp extends LitElement {
           .avatarUrl=${this.user?.avatarUrl || ''}
           .isOrgAdmin=${this.isOrgAdmin}
           .canGoBack=${this._canGoBack}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
+          @menu-selection-change=${this.handleMenuSelection}
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
         ></admin-registrations-page>
@@ -1286,7 +832,7 @@ export class SlicerApp extends LitElement {
           .isOrgAdmin=${this.isOrgAdmin}
           .currentKcSub=${this.keycloakSub || ''}
           .isRegistrationReviewer=${this.isRegistrationReviewer}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
+          @menu-selection-change=${this.handleMenuSelection}
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
         ></admin-groups-page>
@@ -1297,7 +843,7 @@ export class SlicerApp extends LitElement {
           .avatarUrl=${this.user?.avatarUrl || ''}
           .isOrgAdmin=${this.isOrgAdmin}
           .isRegistrationReviewer=${this.isRegistrationReviewer}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
+          @menu-selection-change=${this.handleMenuSelection}
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
         ></workflows-page>
@@ -1310,271 +856,15 @@ export class SlicerApp extends LitElement {
           .currentKeycloakSub=${this.keycloakSub || null}
           .isOrgAdmin=${this.isOrgAdmin}
           .isRegistrationReviewer=${this.isRegistrationReviewer}
-          @menu-selection-change=${this.handleProjectsMenuSelection}
+          @menu-selection-change=${this.handleMenuSelection}
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
         ></cases-page>
       ` : ''}
 
 
-      <app-dialog
-        id="logout-billing-dialog"
-        .title=${this.logoutBillingMode === 'transfer'
-        ? t('gpu.billingStillActive')
-        : t('gpu.stopBeforeLogout')}
-        .lightDismiss=${false}
-      >
-        ${this.logoutBillingMode === 'transfer' && this.logoutTransferSession ? html`
-          <div class="logout-billing-dialog">
-            <p>
-              You own GPU billing on
-              <strong>${this.logoutTransferSession.projectName}</strong>.
-              Other users are still active
-              (${this.logoutTransferImpactNames || 'collaborators'}).
-              Transfer ownership or stop billing before you log out.
-            </p>
-            ${this.logoutBillingAutoHint ? html`
-              <p class="logout-billing-auto-hint">${this.logoutBillingAutoHint}</p>
-            ` : ''}
-            <div class="logout-billing-actions">
-              <button
-                class="secondary-button"
-                type="button"
-                ?disabled=${this.logoutBillingBusy}
-                @click=${() => this.cancelLogoutBilling()}
-              >
-                Cancel
-              </button>
-              <button
-                class="secondary-button"
-                type="button"
-                ?disabled=${this.logoutBillingBusy || !this.logoutTransferSession?.transferTarget}
-                @click=${() => this.handleLogoutTransfer()}
-              >
-                ${this.logoutTransferLabel}
-              </button>
-              <button
-                class="primary-button"
-                type="button"
-                ?disabled=${this.logoutBillingBusy}
-                @click=${() => this.handleLogoutStopAnyway()}
-              >
-                ${this.logoutBillingBusy ? 'Working…' : 'Stop anyway'}
-              </button>
-            </div>
-          </div>
-        ` : ''}
-        ${this.logoutBillingMode === 'sole' ? html`
-          <div class="logout-billing-dialog">
-            <p>
-              You still own GPU billing on
-              ${this.logoutSoleSessions.length === 1 ? 'this project' : 'these projects'}.
-              Stop billing so the project isn’t charged after you leave, or log out and leave billing running.
-            </p>
-            ${this.logoutBillingAutoHint ? html`
-              <p class="logout-billing-auto-hint">${this.logoutBillingAutoHint}</p>
-            ` : ''}
-            <ul class="logout-billing-sessions">
-              ${this.logoutSoleSessions.map((session) => html`
-                <li class="logout-billing-session">
-                  <div>
-                    <div class="logout-billing-session-name">${session.projectName}</div>
-                    <div class="logout-billing-session-meta">
-                      ${session.providerId || 'remote'} · billing active
-                    </div>
-                  </div>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    ?disabled=${this.logoutBillingBusy}
-                    @click=${() => this.handleLogoutStopProject(session.projectId)}
-                  >
-                    Stop billing
-                  </button>
-                </li>
-              `)}
-            </ul>
-            <div class="logout-billing-actions">
-              <button
-                class="secondary-button"
-                type="button"
-                ?disabled=${this.logoutBillingBusy}
-                @click=${() => this.cancelLogoutBilling()}
-              >
-                Cancel
-              </button>
-              <button
-                class="secondary-button"
-                type="button"
-                ?disabled=${this.logoutBillingBusy}
-                @click=${() => this.handleLogoutLeaveBillingRunning()}
-              >
-                ${t('gpu.logOutWithoutStopping')}
-              </button>
-              <button
-                class="primary-button"
-                type="button"
-                ?disabled=${this.logoutBillingBusy || !this.logoutSoleSessions.length}
-                @click=${() => this.handleLogoutStopAllSole()}
-              >
-                ${this.logoutBillingBusy ? t('common.working') : t('gpu.stopAllAndLogOut')}
-              </button>
-            </div>
-          </div>
-        ` : ''}
-      </app-dialog>
 
     `;
-  }
-
-  async launchSharedViewer() {
-    if (!this.shareToken) return;
-    this.shareLoading = true;
-    this.shareError = '';
-    this.shareErrorStatus = 0;
-
-    try {
-      const response = await fetch(`${API_URL}/api/share-links/${encodeURIComponent(this.shareToken)}/launch`, {
-        credentials: 'include'
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        this.shareErrorStatus = response.status;
-        const backendMessage = data?.error?.message || data?.message || '';
-        if (response.status === 404) {
-          this.shareError = t('share.invalidExpired');
-        } else if (response.status === 403 && backendMessage.toLowerCase().includes('sign in')) {
-          this.shareError = t('share.restrictedSignIn');
-        } else if (response.status === 403) {
-          this.shareError = t('share.accessDenied');
-        } else {
-          this.shareError = backendMessage || t('share.failedOpen');
-        }
-        return;
-      }
-
-      this.shareFileName = data?.file?.title
-        || data?.file?.displayTitle
-        || data?.file?.originalName
-        || 'Shared file';
-      this.shareReplayStatus = '';
-      this.shareViewerKind = data?.viewerKind === VIEWER_KINDS.SLICER_GUI
-        ? VIEWER_KINDS.SLICER_GUI
-        : VIEWER_KINDS.TRAME;
-
-      if (this.shareViewerKind === VIEWER_KINDS.SLICER_GUI) {
-        if (!data?.vncPath || !data?.sessionToken) {
-          this.shareError = t('share.unableSimplified');
-          return;
-        }
-        this.shareIframeUrl = buildSlicerGuiLoaderUrl({
-          fileId: data.file?.id,
-          fileName: this.shareFileName,
-          vncPath: data.vncPath,
-          sessionToken: data.sessionToken,
-          seatId: data.seatId,
-          shareToken: this.shareToken,
-          simplified: true,
-          embed: true,
-          quick: data.sessionReused === true && data.sceneReloaded === false
-        });
-        return;
-      }
-
-      const url = data?.frontendUrl;
-      if (!url) {
-        this.shareError = t('share.unableViewer');
-        return;
-      }
-
-      this.shareIframeUrl = url;
-    } catch (err) {
-      console.error('Shared viewer launch error:', err);
-      this.shareError = t('share.failedLoad');
-      this.shareErrorStatus = 0;
-    } finally {
-      this.shareLoading = false;
-    }
-  }
-
-  async handleSharedIframeLoad() {
-    if (!this.shareToken) return;
-    if (this.shareViewerKind === VIEWER_KINDS.SLICER_GUI) return;
-    this.startSharedReplayPolling();
-  }
-
-  startSharedReplayPolling() {
-    if (!this.shareToken) return;
-    this.stopSharedReplayPolling();
-    this.shareReplayAttempts = 0;
-    this.shareReplayInFlight = false;
-    this.shareReplayStatus = t('share.applyingView');
-
-    const scheduleNext = (delayMs) => {
-      this.shareReplayPollTimer = setTimeout(() => {
-        this.shareReplayPollTimer = null;
-        tick();
-      }, delayMs);
-    };
-
-    const tick = async () => {
-      if (!this.shareToken) return;
-      if (this.shareReplayInFlight) {
-        scheduleNext(2000);
-        return;
-      }
-
-      this.shareReplayInFlight = true;
-      this.shareReplayAttempts += 1;
-      try {
-        const response = await fetch(`${API_URL}/api/share-links/${encodeURIComponent(this.shareToken)}/replay-view-state`, {
-          method: 'POST'
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(data?.error?.message || data?.message || 'Replay request failed');
-        }
-        if (data?.applied) {
-          this.shareReplayStatus = t('share.viewApplied');
-          this.stopSharedReplayPolling();
-          setTimeout(() => {
-            if (this.shareReplayStatus === t('share.viewApplied')) this.shareReplayStatus = '';
-          }, 3000);
-          return;
-        }
-
-        if (this.shareReplayAttempts >= 24) {
-          this.shareReplayStatus = data?.error || t('share.viewFailed');
-          this.stopSharedReplayPolling();
-        } else {
-          this.shareReplayStatus = t('share.applyingProgress', { n: this.shareReplayAttempts });
-          scheduleNext(5000);
-        }
-      } catch (err) {
-        console.error('Shared replay error:', err);
-        if (this.shareReplayAttempts >= 24) {
-          this.shareReplayStatus = t('share.viewFailed');
-          this.stopSharedReplayPolling();
-        } else {
-          this.shareReplayStatus = t('share.applyingProgress', { n: this.shareReplayAttempts });
-          // Back off slightly more on transient failures.
-          scheduleNext(7000);
-        }
-      } finally {
-        this.shareReplayInFlight = false;
-      }
-    };
-
-    // Start one request immediately, then schedule only after each response.
-    tick();
-  }
-
-  stopSharedReplayPolling() {
-    if (this.shareReplayPollTimer) {
-      clearTimeout(this.shareReplayPollTimer);
-      this.shareReplayPollTimer = null;
-    }
-    this.shareReplayInFlight = false;
   }
 }
 

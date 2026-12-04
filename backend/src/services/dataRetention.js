@@ -10,6 +10,7 @@
  *                            (reviewers' "recently decided" list only looks back 7 days)
  *   user-notifications     — read ones deleted after 30 days, all after 90 (they carry
  *                            case titles and comment excerpts)
+ *   auth-audit-events      — deleted after 30 days (AUTH_AUDIT_RETENTION_DAYS)
  *
  * Runs at startup and every few hours (server.js). Each step is independent so one
  * failure doesn't stop the rest.
@@ -21,7 +22,13 @@ export const RETENTION = Object.freeze({
     registrationDays: 30,
     readNotificationDays: 30,
     notificationDays: 90,
+    authAuditDays: positiveInt(process.env.AUTH_AUDIT_RETENTION_DAYS, 30),
 });
+
+function positiveInt(raw, fallback) {
+    const n = parseInt(raw ?? '', 10);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+}
 
 function daysAgo(now, days) {
     return new Date(now - days * DAY_MS).toISOString();
@@ -86,6 +93,10 @@ export async function runRetentionSweep(payload, { now = Date.now() } = {}) {
                     { createdAt: { less_than: daysAgo(now, RETENTION.notificationDays) } },
                 ],
             },
+        })],
+        ['old auth audit events', () => payload.delete({
+            collection: 'auth-audit-events',
+            where: { createdAt: { less_than: daysAgo(now, RETENTION.authAuditDays) } },
         })],
     ];
 

@@ -109,9 +109,12 @@ const REALM_CONFIG = {
     accessTokenLifespan:         300,   // 5 minutes
     // Keycloak sign-in session = how long a "session ended" popup can sign the user
     // back in without a password. Matches the app's normal session rules
-    // (docs/redirect-login-and-sessions-design.md): 30 min idle, 12 h absolute.
+    // (docs/auth.md): 30 min idle, 12 h absolute.
     ssoSessionIdleTimeout:       1800,  // 30 minutes
     ssoSessionMaxLifespan:       12 * 60 * 60, // 12 hours
+    // How long a sign-in page stays usable (Keycloak's default, pinned): the backend's sign-in
+    // cookie lasts as long (TX_TTL_SECONDS in backend/src/auth/oidc.js). Change both together.
+    accessCodeLifespanLogin:     1800,  // 30 minutes
 
     // Self-registration, email verification and password reset on Keycloak's own pages
     // (design doc rollout phase 5). New self-registered accounts have no app-user role, so

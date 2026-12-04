@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit-element';
 import { authFormSharedStyles } from '../styles/auth-form-shared.js';
 import { t } from '../i18n/index.js';
-import { openKeycloakPopup } from '../services/keycloakPopup.js';
+import { openKeycloakPopup, continueInThisTab, showSignInPopup, cancelSignInPopup } from '../services/keycloakPopup.js';
 
 /**
  * "Your session ended — sign in to continue."
@@ -79,9 +79,14 @@ export class SessionReauthDialog extends LitElement {
             this.updateComplete.then(() => {
                 const dialog = this._dialog;
                 if (dialog && !dialog.open) dialog.showModal();
-                this.renderRoot.querySelector('button.primary')?.focus();
+                this._focusPrimary();
             });
         });
+    }
+
+    /** The buttons change while the popup is open; keep focus in the dialog. */
+    _focusPrimary() {
+        this.updateComplete.then(() => this.renderRoot.querySelector('button.primary')?.focus());
     }
 
     _close() {
@@ -116,15 +121,14 @@ export class SessionReauthDialog extends LitElement {
         this._error = '';
         this._popupBlocked = false;
         this._busy = true;
-        let result;
-        try {
-            result = await openKeycloakPopup();
-        } catch {
+        this._focusPrimary();
+        const result = await openKeycloakPopup();
+        this._busy = false;
+        this._focusPrimary();
+        if (result.code === 'popup_blocked') {
             this._popupBlocked = true;
-            this._busy = false;
             return;
         }
-        this._busy = false;
         if (!result.ok) {
             if (result.code !== 'popup_closed') this._error = t('auth.reauth.failed');
             return;
@@ -137,6 +141,14 @@ export class SessionReauthDialog extends LitElement {
         } catch {
             this._error = t('auth.reauth.failed');
         }
+    }
+
+    /**
+     * Popup blocked: sign in on this page instead. It reloads, so unsaved work here is lost;
+     * the dialog says so beside the button (not confirm(), which locked-down browsers suppress).
+     */
+    _continueInTab() {
+        continueInThisTab();
     }
 
     _title() {
@@ -158,11 +170,18 @@ export class SessionReauthDialog extends LitElement {
                     ${this._error ? html`<div class="auth-alert auth-alert--error" role="alert">${this._error}</div>` : ''}
                     ${this._popupBlocked ? html`
                         <div class="auth-alert auth-alert--error" role="alert">${t('auth.reauth.popupBlocked')}</div>
+                        <p id="reauth-in-tab-note">${t('auth.reauth.continueInTabUnsaved')}</p>
+                        <button class="secondary" type="button" aria-describedby="reauth-in-tab-note"
+                            @click=${this._continueInTab}>${t('auth.reauth.continueInTab')}</button>
                     ` : ''}
-                    <button class="primary" type="button" @click=${this._openPopup} ?disabled=${this._busy}>
-                        ${this._busy ? t('auth.reauth.waitingForPopup') : t('auth.reauth.signIn')}
-                    </button>
-                    <button class="secondary" type="button" @click=${this._signOut}>${t('auth.reauth.signOut')}</button>
+                    ${this._busy ? html`
+                        <p role="status">${t('auth.reauth.waitingForPopup')}</p>
+                        <button class="primary" type="button" @click=${showSignInPopup}>${t('auth.reauth.showPopup')}</button>
+                        <button class="secondary" type="button" @click=${cancelSignInPopup}>${t('common.cancel')}</button>
+                    ` : html`
+                        <button class="primary" type="button" @click=${this._openPopup}>${t('auth.reauth.signIn')}</button>
+                        <button class="secondary" type="button" @click=${this._signOut}>${t('auth.reauth.signOut')}</button>
+                    `}
                 </div>
             </dialog>
         `;

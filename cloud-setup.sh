@@ -28,7 +28,4 @@ echo "=== Verifying GPU access in Docker ==="
 docker run --rm --gpus all nvidia/cuda:12.2.0-runtime-ubuntu22.04 nvidia-smi
 
 echo "=== Done! GPU is ready for Docker containers ==="
-echo "Next: git clone your repo, then run:"
-echo "  cd slicer-web"
-echo "  docker build -t slicer-web-trame:local ./trame-server"
-echo "  docker compose up"
+echo "Next: clone the repo and follow DEPLOYMENT.md (Fresh install: server)."

@@ -18,17 +18,21 @@ All direct npm dependencies of `backend`, `dev` and `payload-admin` are MIT, ISC
 ## Dependencies to remove
 
 - **`es-dev-server` is deprecated.** Its successor is `@web/dev-server` (MIT, same team). Swap when convenient. It also pulls in `intersection-observer` (W3C-20150513, a permissive license), which `npm run licenses:check` in `dev/` rejects; add it to the allow-list or drop it with the swap.
-- **Backend:** `sharp` and `pg` aren't imported (Payload's Postgres adapter brings its own `pg`). `bcrypt` and `sql.js` go with the SQLite retirement.
+- **Backend:** `sharp` and `pg` aren't imported (Payload's Postgres adapter brings its own `pg`).
 
 ## Code
 
-- **`AUTH_TOKEN_KEY`:** bootstrap now generates one, and the backend warns when it's unset. Consider also requiring it in production (startup error).
-- **Unused frontend messages:** about 47 keys in `dev/i18n/locales/en.js` (sections home, settings, files, groups, projects, common, cases) have no literal `t('…')` caller. Some may be shown by key from server error codes, so check each before deleting.
+- **Unused frontend messages:** about 56 keys in `dev/i18n/locales/en.js` (mostly settings, files, groups, auth and cases; checked 2026-12-01) have no literal `t('…')` caller. Some may be shown by key from server error codes, so check each before deleting. Keys built at run time (`notifications.*`, `workflows.*`, `api.*`) weren't counted.
 - **`dev/index.html` has no viewport meta tag:** phones get the 980 px desktop layout.
-- **`tests/full-slicer/*`** still calls the long-removed `/api/auth/register`.
-- **`httpRequest`** is copied in `routes/containers.js`, `routes/files.js` and `sessions/providers/trame.js`. Two of those go with the My Files / My Projects removal (SQLite retirement); then move the third into a util if a second user appears.
-- **Old docs:** `AUTH_SETUP_GUIDE.md` and the nested `slicer-web/` folder describe the old SQLite login.
 - **`.env`:** `DIRECTUS_TOKEN` is still set locally and nothing reads it any more.
+
+## Cookies and privacy notice
+
+SlicerHub sets only sign-in cookies: the session (`token`, `httpOnly`, ends with the session), one per sign-in in progress (`sh_oidc_tx_*`, 30 minutes, path `/api/auth`), and Keycloak's own on `/sso/`. They're strictly necessary for a service the person asked for, which in the EU/UK (and broadly in Canada) means no consent banner or opt-out is required, but they should be listed with their purpose in a privacy or cookie notice. Confirm with the institution's privacy office; not legal advice.
+
+- **Add a cookie list to the privacy notice** (with Keycloak's login events: IP address and client, kept 30 days; see `docs/auth.md`).
+- **Keep it that way:** anything that isn't strictly necessary (analytics, preferences) goes in local storage or behind consent, not in a new cookie.
+- **Test sign-in on mobile Safari once.** Its tracking prevention caps cookies written by page scripts and blocks third-party ones; ours are first-party and server-set, so they shouldn't be affected. "Block All Cookies" stops any sign-in, ours included.
 
 ## Site announcement banner
 

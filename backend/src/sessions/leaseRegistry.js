@@ -17,7 +17,7 @@ export function beginSession(kind, sessionKey, {
     metadata = {}
 } = {}) {
     const now = Date.now();
-    const ttlMs = getSessionTtlMs(kind);
+    const ttlMs = getSessionTtlMs();
     const entry = {
         sessionToken,
         lastHeartbeatAt: now,
@@ -40,7 +40,7 @@ export function touchSession(kind, sessionKey, sessionToken) {
     }
     const now = Date.now();
     entry.lastHeartbeatAt = now;
-    entry.leaseExpiresAt = now + getSessionTtlMs(kind);
+    entry.leaseExpiresAt = now + getSessionTtlMs();
     entry.metadata = {
         ...entry.metadata,
         parked: false,
@@ -95,7 +95,7 @@ export function parkSession(kind, sessionKey, sessionToken, { idleTtlMs = null }
         return null;
     }
     const now = Date.now();
-    const parkMs = idleTtlMs != null ? idleTtlMs : getWarmIdleTtlMs(kind);
+    const parkMs = idleTtlMs != null ? idleTtlMs : getWarmIdleTtlMs();
     entry.lastHeartbeatAt = now;
     entry.leaseExpiresAt = now + parkMs;
     entry.metadata = {

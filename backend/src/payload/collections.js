@@ -470,9 +470,44 @@ export const CaseWorkflowRequesters = {
     ],
 };
 
+/** Only the backend (local API, which skips access checks) reads or writes these. */
+const backendOnly = { read: () => false, create: () => false, update: () => false, delete: () => false };
+
+/** App sessions (auth/sessionStore.js): one row per signed-in browser, keyed by JWT jti. */
+export const AppSessions = {
+    slug: 'app-sessions',
+    admin: { hidden: true },
+    access: backendOnly,
+    fields: [
+        { name: 'token_jti',            type: 'text', required: true, unique: true, index: true },
+        { name: 'user_id',              type: 'text', required: true, index: true, label: 'User (Keycloak sub)' },
+        { name: 'expires_at',           type: 'date', required: true, index: true },
+        { name: 'last_activity',        type: 'date' },
+        // Keycloak session (back-channel logout); encrypted ID token (id_token_hint at sign-out).
+        { name: 'kc_sid',               type: 'text', index: true },
+        { name: 'id_token_enc',         type: 'textarea' },
+        // Procedure mode: no idle or 12 h limit until procedure_until.
+        { name: 'procedure_until',      type: 'date' },
+        { name: 'procedure_open_ended', type: 'checkbox', defaultValue: false },
+    ],
+};
+
+/** Auth audit trail (auth/auditLog.js): event, account and time only. Admin-readable. */
+export const AuthAuditEvents = {
+    slug: 'auth-audit-events',
+    admin: { useAsTitle: 'event', defaultColumns: ['event', 'user_id', 'detail', 'createdAt'] },
+    access: { create: () => false, update: () => false, delete: () => false },
+    fields: [
+        { name: 'event',    type: 'text', required: true, index: true },
+        { name: 'provider', type: 'text' },
+        { name: 'user_id',  type: 'text', index: true, label: 'User (Keycloak sub)' },
+        { name: 'detail',   type: 'text' },
+    ],
+};
+
 /** Every collection, in one list for both Payload configs (backend + payload-admin). */
 export const ALL_COLLECTIONS = [
     Users, Cases, Attachments, CaseComments, CaseInvites, CaseGroupAccess, UserPreferences,
     RegistrationRequests, Groups, GroupMembers, UserNotifications, Workflows, CaseWorkflows,
-    CaseWorkflowRequesters, BellState,
+    CaseWorkflowRequesters, BellState, AppSessions, AuthAuditEvents,
 ];

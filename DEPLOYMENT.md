@@ -6,8 +6,7 @@ This guide covers:
 - [Fresh install: local development](#fresh-install-local-development)
 - [Fresh install: server](#fresh-install-server)
 - [Setting up email](#setting-up-email)
-- [Updating an existing install](#updating-an-existing-install)
-- [Migrating from the Directus version](#migrating-from-the-directus-version)
+- [Updating an existing install](#updating-an-existing-install) (and [rolling back](#rolling-back-an-update))
 - [Troubleshooting](#troubleshooting)
 
 The whole stack runs with Docker Compose:
@@ -16,7 +15,7 @@ The whole stack runs with Docker Compose:
 - **Keycloak** handles sign-in, sign-up and password reset. Its pages are served at `/sso/`.
 - **Payload CMS on Postgres** stores cases, files, groups and invites.
 - **backend** is the Node API.
-- **Trame / Full Slicer** containers are the viewers.
+- **Full Slicer** containers (one per user seat) and the in-browser SlicerWeb are the viewers.
 
 One script, `scripts/bootstrap.mjs`, sets all of this up and is safe to run again.
 
@@ -25,7 +24,7 @@ One script, `scripts/bootstrap.mjs`, sets all of this up and is safe to run agai
 - **Docker** with Compose v2 (`docker compose version`).
 - **Node.js 20 or later** on the host (`node -v`). It runs only the setup scripts; the app itself runs in containers.
 - **Git.**
-- **For the viewers, an NVIDIA GPU** with drivers and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/). See [THIRD_PARTY_RUNTIME.md](THIRD_PARTY_RUNTIME.md) for the runtime license terms.
+- **For the viewers, an NVIDIA GPU** with drivers and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/). See [licenses/README.md](licenses/README.md) for the runtime license terms.
 - **Disk space:** about 30 GB for images, plus room for uploaded case files.
 - **Optional: your network's CA certificates.** Most installs don't need this. If your network intercepts HTTPS (for example with Netskope or Zscaler), put its CA certificates in `certs/` before the first build. See [certs/README.md](certs/README.md).
 
@@ -172,15 +171,19 @@ If nothing arrives, check `docker compose logs keycloak` and `docker compose log
 
 ```bash
 git pull
-docker compose build                              # only if Dockerfiles or dependencies changed
-node scripts/setup-keycloak.mjs --settings-only   # apply realm changes; keeps the client secret
-node scripts/setup-payload.mjs                    # create or update Payload tables, and seed built-in data
-docker compose up -d
-docker compose up -d --force-recreate backend     # the backend runs the mounted source; restart it to pick up changes
-docker exec nginx nginx -s reload                 # pick up nginx config changes
+node scripts/bootstrap.mjs
 ```
 
-> **Always run `setup-payload.mjs` after an update.** The backend runs with `NODE_ENV=production`, and in that mode Payload never creates or changes its tables. This script is what applies schema changes. It also seeds data the app needs, such as the built-in SlicerHeart workflows (and, once, sets up cases from before workflows existed with SlicerHeart, so they open as they did). It only adds what's missing, so it does nothing if everything is already up to date.
+On an install that is already set up (`KEYCLOAK_CLIENT_SECRET` is in `.env`), bootstrap updates it without asking anything:
+
+- generates any secret a newer version needs (for example `AUTH_TOKEN_KEY`; the backend won't start in production without it);
+- removes containers and data of features that were taken out (see below), then rebuilds changed images and starts the stack (`docker compose up -d --build --remove-orphans`). When a Dockerfile or `package-lock.json` changed, the rebuild can take several minutes;
+- reloads nginx;
+- applies Keycloak realm changes (settings only: the client secret and admin account are kept);
+- runs `setup-payload.mjs`, which creates or updates the Payload tables and seeds built-in data. The backend runs with `NODE_ENV=production`, and in that mode Payload never changes its own tables, so this step is what applies schema changes;
+- restarts the backend.
+
+**Data that bootstrap deletes.** Removed features' data is deleted for good on the first update that removes them. Back it up first if you need it. Since December 2026 that is the old SQLite database (`users.db`, in the backend's data volume and `backend/data/`), My Files / My Projects uploads (`backend/userFiles/`) and early prototype uploads (`backend/data/users/`). The lists are `RETIRED_CONTAINERS` and `RETIRED_DATA` in `scripts/bootstrap.mjs`.
 
 If the Full Slicer image changed (`slicer-gui-gpu/`), also rebuild it:
 
@@ -190,121 +193,26 @@ docker compose --profile slicer-gui build slicer-gui
 
 Running sessions keep the old image until they're stopped.
 
-Running `node scripts/bootstrap.mjs` again also works. It covers all of the above, but asks for the admin details again.
+### Rolling back an update
 
-## Migrating from the Directus version
-
-Use this to move an existing install from before the switch to Keycloak (one with `AUTH_PROVIDER=directus`) to Keycloak and Payload.
-
-It updates the site in place: the same folder, the same `.env`, and new databases for Keycloak and Payload. The migration only **reads** from Directus, so rolling back is a matter of switching back to the commit you were on.
-
-**What moves across:**
-
-- users;
-- their preferences;
-- cases;
-- collaborators;
-- pending case invites;
-- case files.
-
-**What doesn't:**
-
-- **Passwords.** Directus doesn't expose them, so each person sets a new one through Keycloak. Their cases are waiting when they sign in.
-- **Comments.**
-- **Registration requests still waiting for review.** Decide them before migrating.
-
-Invites that can't be read are skipped with a warning; the migration carries on with the rest.
-
-Directus must still be running and reachable from the server, for example in its own compose project.
-
-**1. Back up and stop the current site.** The data is kept.
+Before updating, note the version you're on (`git rev-parse HEAD`) and back up the Payload database:
 
 ```bash
-cd <app-dir>
-cp .env .env.pre-keycloak && chmod 600 .env.pre-keycloak
-git tag pre-keycloak                                                 # marks the old version, for rollback
-docker compose down
-docker ps -a --filter name=slicer-gui- -q | xargs -r docker rm -f   # leftover Full Slicer sessions
+docker compose exec -T payload-db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > payload-backup.sql
 ```
 
-**2. Get the new code:**
+To go back, check out the old version and follow its own update steps. A version can only be undone cleanly if nothing it added to the database is left for the older one to trip over: Payload's schema sync stops (and the backend exits) when it finds tables it doesn't know. So remove what the newer version added first.
+
+**Rolling back past the SQLite removal (December 2026).** Drop the two tables it added, then run the older version's setup:
 
 ```bash
-git pull
+docker compose exec -T payload-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+  ALTER TABLE IF EXISTS payload_locked_documents_rels
+    DROP COLUMN IF EXISTS app_sessions_id, DROP COLUMN IF EXISTS auth_audit_events_id;
+  DROP TABLE IF EXISTS app_sessions, auth_audit_events CASCADE;"'
 ```
 
-**3. Edit `.env`.** Change or add these lines and leave the rest as it is. Keep `DIRECTUS_URL` and `DIRECTUS_TOKEN` (or `DIRECTUS_ADMIN_TOKEN`); the migration reads them.
-
-```bash
-COMPOSE_PROFILES=keycloak,payload,cloudflare   # plus anything already in your current value
-AUTH_PROVIDER=keycloak                         # was: directus
-PUBLIC_APP_URL=https://your-site.example
-KEYCLOAK_START_COMMAND=start
-SMTP_ENABLED=true                              # if SMTP_* is already set up; otherwise see "Setting up email"
-```
-
-**4. Build and set up.** This is the same as a fresh install:
-
-```bash
-docker compose build
-docker compose --profile slicer-gui build slicer-gui-base slicer-gui
-node scripts/bootstrap.mjs
-```
-
-For the admin account, use the **same email as your Directus account**. The migration then links the two, and your cases stay yours.
-
-Check that you can sign in before going on.
-
-**5. Run the migration.** Do a trial run first and check the counts it reports:
-
-```bash
-docker cp scripts/migrate-from-directus.mjs backend:/app/migrate-from-directus.mjs
-docker exec -it backend node /app/migrate-from-directus.mjs --dry-run
-docker exec -it backend node /app/migrate-from-directus.mjs
-```
-
-The migration is safe to run again: anything already migrated is skipped.
-
-If the backend can't reach Directus (for example, `DIRECTUS_URL` uses a container name from the other compose project), connect it to Directus's network and run the migration again:
-
-```bash
-docker network ls                                  # find the Directus network
-docker network connect <directus-network> backend
-```
-
-**6. Check:**
-
-- sign in and look at a few users' cases, collaborators and files;
-- open a migrated file in Slicer Web and in Full Slicer;
-- confirm that "Forgot your password?" emails link to your site.
-
-**7. Let everyone in.** Email each migrated user a link to set their password. The link is valid for `CASE_INVITE_TTL_DAYS`, 7 days by default. Then remove the script from the container:
-
-```bash
-docker exec -it backend node /app/migrate-from-directus.mjs --send-setup-emails
-docker exec backend rm /app/migrate-from-directus.mjs
-```
-
-Anyone who misses the email can use "Forgot your password?" on the sign-in page.
-
-### Rolling back
-
-```bash
-docker compose down
-git checkout pre-keycloak && cp .env.pre-keycloak .env
-docker compose up -d
-```
-
-The old site comes back exactly as it was.
-
-### After the migration has settled
-
-Once you're confident in the new version:
-
-- remove the `DIRECTUS_*` lines from `.env`;
-- delete `.env.pre-keycloak` and the `pre-keycloak` tag (`git tag -d pre-keycloak`);
-- shut down Directus;
-- delete `data/slicer-gui/directus-cache`.
+The older version starts with an empty SQLite database, so everyone signs in again. The data bootstrap deleted (see above) is gone unless you backed it up.
 
 ## Troubleshooting
 
@@ -321,7 +229,6 @@ Once you're confident in the new version:
 ## More detail
 
 - Secrets: [docs/secrets-management.md](docs/secrets-management.md)
-- Sign-in and sessions: [docs/redirect-login-and-sessions-design.md](docs/redirect-login-and-sessions-design.md)
-- Full Slicer add-ons: [docs/slicer-gui-addons.md](docs/slicer-gui-addons.md)
-- Vast.ai GPU sessions: [docs/gpu-providers.md](docs/gpu-providers.md)
+- Sign-in and sessions: [docs/auth.md](docs/auth.md)
+- Full Slicer images, seats and add-ons: [slicer-gui-gpu/README.md](slicer-gui-gpu/README.md)
 - Every setting: [.env.example](.env.example)

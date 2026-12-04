@@ -57,6 +57,14 @@ test('registration requests: rejected and old-flow approved ones deleted after 3
     assert.equal(JSON.stringify(reg).includes('"pending"'), false);
 });
 
+test('auth audit events are deleted after 30 days', async () => {
+    const payload = fakePayload();
+    await runRetentionSweep(payload, { now: NOW });
+    const call = payload.calls.find((c) => c.collection === 'auth-audit-events');
+    assert.equal(call.op, 'delete');
+    assert.deepEqual(call.where, { createdAt: { less_than: daysBefore(30) } });
+});
+
 test('one failing step does not stop the others', async () => {
     const payload = fakePayload({ failOn: 'case-invites' });
     const original = console.warn;

@@ -1,12 +1,10 @@
 import { endSession, getSession, listExpiredSessions } from './leaseRegistry.js';
 import { getWatchdogIntervalMs } from './config.js';
 import { slicerGuiProvider } from './providers/slicerGui.js';
-import { trameProvider } from './providers/trame.js';
 
 /** @type {Map<string, { kind: string, stop: Function, listOrphans?: Function }>} */
 const providers = new Map([
-    [slicerGuiProvider.kind, slicerGuiProvider],
-    [trameProvider.kind, trameProvider]
+    [slicerGuiProvider.kind, slicerGuiProvider]
 ]);
 
 let timer = null;

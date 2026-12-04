@@ -126,7 +126,6 @@ export class AdminRegistrationsPage extends LitElement {
                 .isRegistrationReviewer=${true}
                 .showBackButton=${this.canGoBack}
                 selectedMenuKey="admin-registrations"
-                homeHref="/file-manager"
                 homeLabel=${t('common.home')}
                 pageTitle=${t('nav.pendingRegistrations')}
                 @menu-selection-change=${this.handleMenuSelectionChange}

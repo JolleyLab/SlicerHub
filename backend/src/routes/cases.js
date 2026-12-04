@@ -23,7 +23,6 @@ import { getSessionTtlSeconds, getWarmIdleTtlSeconds } from '../sessions/index.j
 import { normalizeViewerReleaseMode } from '../sessions/config.js';
 import { SESSION_KINDS } from '../sessions/kinds.js';
 import { msg } from '../i18n/index.js';
-import { buildViewerFrontendUrl } from '../utils/viewerUrl.js';
 import { sanitizeStartupConfig, SIMPLIFIED_VIEWER_MODULE } from '../services/workflows.js';
 import { enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat } from '../slicerGui/caseAccessGuard.js';
 
@@ -117,7 +116,7 @@ export default function casesRoutes(app) {
             success: true,
             seatId: lease.metadata?.seatId ?? null,
             leaseExpiresAt: new Date(lease.leaseExpiresAt).toISOString(),
-            sessionTtlSeconds: getSessionTtlSeconds(SESSION_KINDS.SLICER_GUI),
+            sessionTtlSeconds: getSessionTtlSeconds(),
         });
     }));
 
@@ -584,10 +583,8 @@ export default function casesRoutes(app) {
         });
 
         const viewerPath = buildSlicerGuiViewerPath(launcherUserId, session.seatId);
-        const frontendUrl = buildViewerFrontendUrl(req, launcherUserId, null, null);
-        const origin = frontendUrl
-            ? new URL(frontendUrl).origin
-            : `${req.protocol}://${req.get('host')}`;
+        // The browser's origin (nginx forwards it; Express trusts one proxy hop for req.protocol).
+        const origin = `${req.protocol}://${req.get('x-forwarded-host') || req.get('host')}`;
         const slicerGuiUrl = `${origin}${viewerPath.startsWith('/') ? viewerPath : `/${viewerPath}`}`;
 
         res.json({
@@ -604,8 +601,8 @@ export default function casesRoutes(app) {
             sessionReused: session.reused === true,
             sceneReloaded: true,
             stagedKey,
-            sessionTtlSeconds: getSessionTtlSeconds(SESSION_KINDS.SLICER_GUI),
-            warmIdleSeconds: getWarmIdleTtlSeconds(SESSION_KINDS.SLICER_GUI),
+            sessionTtlSeconds: getSessionTtlSeconds(),
+            warmIdleSeconds: getWarmIdleTtlSeconds(),
         });
     }));
 

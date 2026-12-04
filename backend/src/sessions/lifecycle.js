@@ -57,7 +57,7 @@ export async function releaseViewerSession(kind, sessionKey, sessionToken, {
             parked: true,
             mode: VIEWER_RELEASE_MODES.SOFT,
             leaseExpiresAt: new Date(parked.leaseExpiresAt).toISOString(),
-            warmIdleSeconds: getWarmIdleTtlSeconds(kind)
+            warmIdleSeconds: getWarmIdleTtlSeconds()
         };
     }
 

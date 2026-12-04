@@ -10,7 +10,7 @@ import {
     mergeUserPreferences,
     normalizeUserPreferences,
     DEFAULT_USER_PREFERENCES,
-} from '../gpu/userPreferences.js';
+} from './userPreferences.js';
 
 const COLLECTION = 'user-preferences';
 

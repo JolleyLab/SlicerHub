@@ -1,7 +1,7 @@
 /**
  * Redirect login with Keycloak (OpenID Connect authorization code flow + PKCE),
  * run by the backend so Keycloak's tokens never reach the browser.
- * Design: docs/redirect-login-and-sessions-design.md ("Login flow").
+ * Design: docs/auth.md ("Sign-in and sign-out").
  *
  * Keycloak has two addresses: browsers use the public one (<PUBLIC_APP_URL>/sso via
  * nginx) and the backend uses the internal one (KEYCLOAK_URL, the Docker network).
@@ -33,7 +33,9 @@ export function txCookieName(state) {
     const id = String(state || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
     return id ? `${TX_COOKIE_PREFIX}${id}` : null;
 }
-const TX_TTL_SECONDS = 10 * 60;
+// How long a sign-in can take. Matches Keycloak's sign-in page (accessCodeLifespanLogin in
+// setup-keycloak.mjs): shorter, and a password Keycloak accepts is refused here.
+export const TX_TTL_SECONDS = 30 * 60;
 const TX_AUDIENCE = 'slicerhub-oidc-tx';
 // Keycloak and the backend clocks may differ slightly.
 const AUTH_TIME_SKEW_SECONDS = 30;
@@ -99,6 +101,13 @@ export function safeReturnTo(value) {
         return '/';
     }
     return v.slice(0, 2048);
+}
+
+/** A failed sign-in goes back to the page it started from (relative paths only), with ?login_error. */
+export function withLoginError(returnTo, code) {
+    const url = new URL(safeReturnTo(returnTo), 'http://app.invalid');
+    url.searchParams.set('login_error', code);
+    return `${url.pathname}${url.search}${url.hash}`;
 }
 
 // ── Login ─────────────────────────────────────────────────────────────────
