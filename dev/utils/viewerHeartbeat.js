@@ -1,4 +1,3 @@
-import { API_URL } from '../config.js';
 import {
     isViewerUserActive,
     getViewerIdleMs,
@@ -6,15 +5,14 @@ import {
 } from './viewerActivity.js';
 
 /**
- * Ping a viewer session lease. Optionally close on client-side idle timeout.
- * Works for Trame and Full Slicer (pass heartbeatUrl from getViewerSessionEndpoints).
+ * Ping a Full Slicer seat lease (heartbeatUrl from getViewerSessionEndpoints). Optionally close
+ * on client-side idle timeout.
  */
 export async function sendViewerHeartbeat({
     sessionToken,
-    projectId = null,
     seatId = null,
     onIdleTimeout,
-    heartbeatUrl = `${API_URL}/api/containers/heartbeat`,
+    heartbeatUrl,
     includeUserActive = true
 } = {}) {
     const lastAt = getLastViewerActivityAt();
@@ -29,9 +27,6 @@ export async function sendViewerHeartbeat({
     }
     if (sessionToken) {
         body.sessionToken = sessionToken;
-    }
-    if (projectId != null && Number(projectId) > 0) {
-        body.projectId = Number(projectId);
     }
     if (seatId != null && Number(seatId) > 0) {
         body.seatId = Number(seatId);

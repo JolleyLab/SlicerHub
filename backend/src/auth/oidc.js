@@ -1,7 +1,7 @@
 /**
  * Redirect login with Keycloak (OpenID Connect authorization code flow + PKCE),
  * run by the backend so Keycloak's tokens never reach the browser.
- * Design: docs/redirect-login-and-sessions-design.md ("Login flow").
+ * Design: docs/auth.md ("Sign-in and sign-out").
  *
  * Keycloak has two addresses: browsers use the public one (<PUBLIC_APP_URL>/sso via
  * nginx) and the backend uses the internal one (KEYCLOAK_URL, the Docker network).

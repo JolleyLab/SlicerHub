@@ -28,14 +28,14 @@ export class NavigationHeader extends LitElement {
         this.username = t('common.guest');
         this.displayName = '';
         this.avatarUrl = '';
-        this.homeHref = '/file-manager';
+        this.homeHref = '/';
         this.homeLabel = t('common.home');
         this.isOrgAdmin = false;
         this.isRegistrationReviewer = false;
     }
 
     handleHomeClick(event) {
-        // App is an SPA — avoid navigating to a non-existent /file-manager route.
+        // App is an SPA: switch views instead of navigating.
         event.preventDefault();
         this.dispatchEvent(new CustomEvent('menu-selection-change', {
             detail: { selectedKey: 'home' },

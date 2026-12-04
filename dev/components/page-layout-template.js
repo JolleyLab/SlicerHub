@@ -2,7 +2,6 @@ import { LitElement, html, css } from 'lit-element';
 import { initializeTheme } from './theme.js';
 import { t } from '../i18n/index.js';
 import { getAppMenuItems, DEFAULT_MENU_KEY } from './app-menu.js';
-import { loadAppFeatures } from '../services/features.js';
 import { phoneMedia } from '../styles/breakpoints.js';
 import './navigation-header.js';
 import './side-menu.js';
@@ -276,14 +275,13 @@ export class PageShellTemplate extends LitElement {
         this.pageTitle = '';
         this.pageDescription = '';
         this.menuItems = getAppMenuItems();
-        this.homeHref = '/file-manager';
+        this.homeHref = '/';
         this.homeLabel = t('common.home');
         this.compactNavOpen = false;
         this.isOrgAdmin = false;
         this.isRegistrationReviewer = false;
         this.showBackButton = false;
         this._announcement = null;
-        this._featureFlags = {};
         this._compactMq = null;
         this._onCompactMqChange = () => {
             if (!this._compactMq?.matches) {
@@ -294,25 +292,8 @@ export class PageShellTemplate extends LitElement {
         this._onDocKeyDown = (event) => this.handleDocKeyDown(event);
     }
 
-    _rebuildMenu() {
-        this.menuItems = getAppMenuItems({
-            filesEnabled: this._featureFlags.myFiles !== false
-        });
-    }
-
-    updated(changedProps) {
-        if (changedProps.has('isOrgAdmin')) {
-            this._rebuildMenu();
-        }
-    }
-
     connectedCallback() {
         super.connectedCallback();
-        loadAppFeatures().then((flags) => {
-            this._featureFlags = flags || {};
-            this._rebuildMenu();
-            this.requestUpdate();
-        });
         fetch('/api/announcement', { credentials: 'include' })
             .then(r => r.ok ? r.json() : null)
             .then(body => { this._announcement = body?.announcement ?? null; })

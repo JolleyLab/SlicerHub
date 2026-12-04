@@ -371,7 +371,6 @@ export class AdminGroupsPage extends LitElement {
                 .isOrgAdmin=${this.isOrgAdmin}
                 .isRegistrationReviewer=${this.isRegistrationReviewer || false}
                 selectedMenuKey="my-groups"
-                homeHref="/file-manager"
                 homeLabel=${t('common.home')}
                 pageTitle=${t('groups.title')}
                 @menu-selection-change=${this.handleMenuSelectionChange}

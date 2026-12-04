@@ -5,44 +5,31 @@ import crypto from 'node:crypto';
 
 // Session rules (design doc "Sessions"): 30 min idle where only real use counts, 12 h
 // from sign-in, and procedure mode (exempt from both until it ends, then signed out).
-// The SQLite session table is replaced by an in-memory fake.
+// The Payload session store is replaced by an in-memory fake.
 
 process.env.JWT_SECRET = crypto.randomBytes(48).toString('hex');
 process.env.AUTH_PROVIDER = 'local'; // no Keycloak account checks in these tests
 
 const rows = new Map(); // jti -> session row
 const writes = [];
-const dbTime = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19); // SQLite CURRENT_TIMESTAMP style
-/** The session rows a delete's WHERE clause picks: one token, or the sweep's expired ones. */
-function matching(sql, args) {
-    if (/token_jti = \?/.test(sql)) return rows.has(args[0]) ? [[args[0], rows.get(args[0])]] : [];
-    if (/datetime\(expires_at\) < CURRENT_TIMESTAMP/.test(sql)) return [...rows].filter(([, r]) => Date.parse(r.expires_at) < Date.now());
-    return [];
-}
-mock.module('../../../backend/src/db/database.js', {
-    namedExports: { flushDatabase: () => {}, reloadDatabaseFromDisk: () => {} },
-    defaultExport: {
-        prepare(sql) {
-            return {
-                get(jti) {
-                    if (/FROM sessions WHERE token_jti/.test(sql)) return rows.get(jti);
-                    return undefined;
-                },
-                all(...args) {
-                    if (!/SELECT .* FROM sessions/.test(sql)) return [];
-                    return matching(sql, args).map(([, r]) => r).filter((r) => r.procedure_until);
-                },
-                run(...args) {
-                    writes.push({ sql, args });
-                    if (/^DELETE FROM sessions/.test(sql.trim())) {
-                        const deleted = matching(sql, args);
-                        deleted.forEach(([jti]) => rows.delete(jti));
-                        return { changes: deleted.length };
-                    }
-                    return { changes: 1 };
-                },
-            };
+const store = { down: false }; // the session store (Payload) is unreachable
+const unavailable = () => { if (store.down) throw Object.assign(new Error('store down'), { statusCode: 503 }); };
+mock.module('../../../backend/src/auth/sessionStore.js', {
+    namedExports: {
+        findSessionByJti: async (jti) => rows.get(jti) || null,
+        insertSession: async (row) => { writes.push({ op: 'insert', row }); },
+        updateSession: async (id, data) => { writes.push({ op: 'update', id, data }); return true; },
+        touchSession: async (id) => { writes.push({ op: 'update', id }); return true; },
+        clearSessionProcedure: async (id) => { writes.push({ op: 'update', id }); return true; },
+        deleteSessionByJti: async (jti) => { unavailable(); writes.push({ op: 'delete', jti }); return rows.delete(jti) ? 1 : 0; },
+        deleteSessionsByKcSid: async (sid) => {
+            unavailable();
+            const jtis = [...rows].filter(([, row]) => row.kc_sid === sid).map(([jti]) => jti);
+            jtis.forEach((jti) => rows.delete(jti));
+            return jtis.length;
         },
+        deleteSessionsByUser: async () => 0,
+        deleteExpiredSessions: async () => 0,
     },
 });
 // Ending a session also ends its Keycloak sign-in (so a refresh asks for the password).
@@ -63,37 +50,31 @@ const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); timer.unref?.(); return timer; };
 
 const jwt = (await import('../../../backend/node_modules/jsonwebtoken/index.js')).default;
-const { authenticateToken, cleanExpiredSessions } = await import('../../../backend/src/middleware/authMiddleware.js');
+const { authenticateToken, applyBackchannelLogout, verifiedTokenClaims } = await import('../../../backend/src/middleware/authMiddleware.js');
+const { destroyAppSession, issueAppSession } = await import('../../../backend/src/auth/session.js');
 const { resolveProcedureRequest } = await import('../../../backend/src/auth/procedureMode.js');
-const { issueAppSession, destroyAppSession } = await import('../../../backend/src/auth/session.js');
 
 const now = () => Date.now();
 const ranOut = () => new Date(now() - 1000).toISOString(); // procedure mode just ended
-function session({ lastActivityMinutesAgo = 1, procedureUntil = null, signedInHoursAgo = 0, expiresIn = '30d', expiresAt = new Date(now() + 30 * 86400e3).toISOString() } = {}) {
+function session({ lastActivityMinutesAgo = 1, procedureUntil = null, signedInHoursAgo = 0, expiresIn = '30d' } = {}) {
     const jti = crypto.randomUUID();
     const iat = Math.floor((now() - signedInHoursAgo * 3600 * 1000) / 1000);
     const token = jwt.sign({ userId: 'u1', username: 'u', role: 'user', iat }, process.env.JWT_SECRET, { expiresIn, jwtid: jti });
     rows.set(jti, {
         id: 7,
-        user_id: 'u1',
         kc_sid: `kc-${jti}`,
-        last_activity: dbTime(now() - lastActivityMinutesAgo * 60 * 1000),
+        last_activity: new Date(now() - lastActivityMinutesAgo * 60 * 1000).toISOString(),
         procedure_until: procedureUntil,
-        procedure_open_ended: 0,
-        expires_at: expiresAt, // ISO, as issueAppSession stores it
+        procedure_open_ended: false,
     });
     return { jti, token };
 }
-/** Audit events written so far, as { event, detail }. */
-const auditEvents = () => writes
-    .filter((w) => /INSERT INTO auth_audit_events/.test(w.sql))
-    .map((w) => ({ event: w.args[0], detail: w.args[3] }));
 function run(token, path = '/api/cases') {
     const req = { headers: { authorization: `Bearer ${token}` }, cookies: {}, originalUrl: path, method: 'GET' };
     return new Promise((resolve) => authenticateToken(req, {}, (err) => resolve({ err, req })));
 }
 
-test.beforeEach(() => { writes.length = 0; endedKcSessions.length = 0; });
+test.beforeEach(() => { writes.length = 0; endedKcSessions.length = 0; store.down = false; });
 
 test('an active session passes, and an ordinary request does not count as activity', async () => {
     const { token } = session({ lastActivityMinutesAgo: 5 });
@@ -101,7 +82,7 @@ test('an active session passes, and an ordinary request does not count as activi
     assert.equal(err, undefined);
     assert.equal(req.user.id, 'u1');
     assert.deepEqual(endedKcSessions, [], 'an active session keeps its Keycloak sign-in');
-    assert.equal(writes.some((w) => /last_activity/.test(w.sql)), false); // polling can't keep it alive
+    assert.equal(writes.some((w) => w.op === 'update'), false); // polling can't keep it alive
 });
 
 test('after 30 minutes without real use the session ends', async () => {
@@ -134,54 +115,27 @@ test('when procedure mode runs out the session ends, even with recent use (the w
     assert.equal(err?.code, 'PROCEDURE_MODE_ENDED');
     assert.equal(rows.has(jti), false);
     assert.deepEqual(endedKcSessions, [`kc-${jti}`]);
-    assert.deepEqual(auditEvents(), [{ event: 'procedure_mode_end', detail: 'ran_out' }]);
 });
 
-test('procedure mode running out is recorded however the session ends', async () => {
+// Recording procedure_mode_end / ran_out on each of these is the store's job (sessionStore.test.mjs).
+test('a session whose token runs out with procedure mode still ends', async () => {
     // A procedure mode of 12 h or more: the token runs out with it.
     const expired = session({ signedInHoursAgo: 13, procedureUntil: ranOut(), expiresIn: '13h' });
     assert.equal((await run(expired.token)).err?.statusCode, 401);
     assert.equal(rows.has(expired.jti), false);
-    assert.deepEqual(auditEvents(), [{ event: 'procedure_mode_end', detail: 'ran_out' }]);
-
-    // The page signs itself out at the end time (POST /api/auth/logout skips the middleware).
-    writes.length = 0;
-    const signedOut = session({ procedureUntil: ranOut() });
-    destroyAppSession({ headers: { authorization: `Bearer ${signedOut.token}` }, cookies: {} }, { clearCookie() {} });
-    assert.equal(rows.has(signedOut.jti), false);
-    assert.deepEqual(auditEvents(), [{ event: 'procedure_mode_end', detail: 'ran_out' }]);
-
-    // Signing out while procedure mode still has time left is not running out.
-    writes.length = 0;
-    const early = session({ procedureUntil: new Date(now() + 3600e3).toISOString() });
-    destroyAppSession({ headers: { authorization: `Bearer ${early.token}` }, cookies: {} }, { clearCookie() {} });
-    assert.deepEqual(auditEvents(), []);
 });
 
-test('the hourly sweep records procedure mode running out when the browser was closed', () => {
-    rows.clear();
-    const expired = new Date(now() - 60e3).toISOString();
-    const closed = session({ procedureUntil: ranOut(), expiresAt: expired });
-    const plain = session({ expiresAt: expired });
-    const ongoing = session({ procedureUntil: new Date(now() + 3600e3).toISOString() });
-    cleanExpiredSessions();
-    assert.equal(rows.has(closed.jti), false);
-    assert.equal(rows.has(plain.jti), false);
-    assert.equal(rows.has(ongoing.jti), true, 'a session that has not expired stays');
-    assert.deepEqual(auditEvents(), [{ event: 'procedure_mode_end', detail: 'ran_out' }]);
-});
-
-test('the session token lasts 12 h, or until procedure mode ends if later', () => {
-    const lifetimeHours = (options) => {
+test('the session token lasts 12 h, or until procedure mode ends if later', async () => {
+    const lifetimeHours = async (options) => {
         const res = { cookie() {} };
-        const { sessionPayload } = issueAppSession({}, res, { id: 'u1', username: 'u', role: 'user' }, options);
+        const { sessionPayload } = await issueAppSession({}, res, { id: 'u1', username: 'u', role: 'user' }, options);
         return (sessionPayload.exp * 1000 - now()) / 3600e3;
     };
     const inHours = (h) => new Date(now() + h * 3600e3).toISOString();
-    assert.ok(Math.abs(lifetimeHours({}) - 12) < 0.01, 'normal session');
+    assert.ok(Math.abs(await lifetimeHours({}) - 12) < 0.01, 'normal session');
     // Ending a short procedure mode early must not sign out at its original end time.
-    assert.ok(Math.abs(lifetimeHours({ procedureUntil: inHours(1) }) - 12) < 0.01, 'short procedure mode');
-    assert.ok(Math.abs(lifetimeHours({ procedureUntil: inHours(20) }) - 20) < 0.01, 'procedure mode past 12 h');
+    assert.ok(Math.abs(await lifetimeHours({ procedureUntil: inHours(1) }) - 12) < 0.01, 'short procedure mode');
+    assert.ok(Math.abs(await lifetimeHours({ procedureUntil: inHours(20) }) - 20) < 0.01, 'procedure mode past 12 h');
 });
 
 test('procedure mode requires the acknowledgment and is capped at the site maximum (24 h hard cap)', () => {
@@ -195,4 +149,51 @@ test('procedure mode requires the acknowledgment and is capped at the site maxim
     const open = resolveProcedureRequest({ untilEnded: true, acknowledged: true }, t0);
     assert.equal(open.procedureOpenEnded, true);
     assert.equal(open.procedureUntil, '2026-11-07T08:00:00.000Z');
+});
+
+test('sign-out clears the cookie even when the session store is unavailable', async () => {
+    const { token } = session();
+    store.down = true;
+    const cleared = [];
+    const res = { clearCookie: (name) => cleared.push(name) };
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+        await destroyAppSession({ headers: {}, cookies: { token } }, res);
+    } finally {
+        console.warn = warn;
+    }
+    assert.deepEqual(cleared, ['token']);
+});
+
+test('sign-out only ends the session named by a token this server signed', async () => {
+    const { jti } = session();
+    const forged = jwt.sign({ userId: 'attacker' }, 'some-other-secret', { jwtid: jti });
+    const unsigned = jwt.sign({ userId: 'attacker' }, null, { algorithm: 'none', jwtid: jti });
+    assert.equal(verifiedTokenClaims(forged), null);
+    assert.equal(verifiedTokenClaims(unsigned), null);
+    await destroyAppSession({ headers: {}, cookies: { token: forged } }, { clearCookie() {} });
+    assert.equal(rows.has(jti), true, "a forged token can't end someone else's session");
+});
+
+test('an expired token this server signed still identifies its session for sign-out', () => {
+    const { jti } = session();
+    const expired = jwt.sign({ userId: 'u1', exp: Math.floor(now() / 1000) - 60 }, process.env.JWT_SECRET, { jwtid: jti });
+    assert.equal(verifiedTokenClaims(expired)?.jti, jti);
+});
+
+test('a back-channel logout that cannot be stored is still enforced on the next request', async () => {
+    const { token, jti } = session();
+    store.down = true;
+    const error = console.error;
+    console.error = () => {};
+    try {
+        assert.equal(await applyBackchannelLogout(`kc-${jti}`), null, 'held as pending');
+    } finally {
+        console.error = error;
+    }
+    store.down = false;
+    const { err } = await run(token);
+    assert.equal(err?.statusCode, 401);
+    assert.equal(rows.has(jti), false);
 });

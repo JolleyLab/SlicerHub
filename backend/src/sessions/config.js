@@ -1,40 +1,24 @@
-import { SESSION_KINDS } from './kinds.js';
-
 /** Attached viewer heartbeat TTL (must keep pinging while UI is open). */
-export function getSessionTtlMs(kind) {
-    if (kind === SESSION_KINDS.SLICER_GUI) {
-        const slicerOverride = Number(process.env.SLICER_GUI_SESSION_TTL_SECONDS);
-        if (Number.isFinite(slicerOverride) && slicerOverride > 0) {
-            return slicerOverride * 1000;
-        }
+export function getSessionTtlMs() {
+    const slicerOverride = Number(process.env.SLICER_GUI_SESSION_TTL_SECONDS);
+    if (Number.isFinite(slicerOverride) && slicerOverride > 0) {
+        return slicerOverride * 1000;
     }
-    const ttlSeconds = Number(process.env.VIEWER_SESSION_TTL_SECONDS || 120);
-    return ttlSeconds * 1000;
+    return Number(process.env.VIEWER_SESSION_TTL_SECONDS || 120) * 1000;
 }
 
-export function getSessionTtlSeconds(kind) {
-    return Math.round(getSessionTtlMs(kind) / 1000);
+export function getSessionTtlSeconds() {
+    return Math.round(getSessionTtlMs() / 1000);
 }
 
-/**
- * Soft-release / parked warm seat TTL (no browser heartbeat required).
- * Used for Full Slicer keep-alive after Close; reusable for remote seats later.
- */
-export function getWarmIdleTtlMs(kind) {
-    if (kind === SESSION_KINDS.SLICER_GUI) {
-        const warm = Number(process.env.SLICER_GUI_WARM_IDLE_SECONDS);
-        if (Number.isFinite(warm) && warm > 0) {
-            return warm * 1000;
-        }
-        // Default 30 minutes when parked.
-        return 30 * 60 * 1000;
-    }
-    // Trame and others: no longer parking — fall back to attached TTL.
-    return getSessionTtlMs(kind);
+/** Parked (soft-released) seat TTL, no heartbeat needed: Full Slicer keep-alive after Close. */
+export function getWarmIdleTtlMs() {
+    const warm = Number(process.env.SLICER_GUI_WARM_IDLE_SECONDS);
+    return Number.isFinite(warm) && warm > 0 ? warm * 1000 : 30 * 60 * 1000;
 }
 
-export function getWarmIdleTtlSeconds(kind) {
-    return Math.round(getWarmIdleTtlMs(kind) / 1000);
+export function getWarmIdleTtlSeconds() {
+    return Math.round(getWarmIdleTtlMs() / 1000);
 }
 
 export function getWatchdogIntervalMs() {

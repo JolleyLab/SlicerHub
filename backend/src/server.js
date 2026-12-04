@@ -1,16 +1,11 @@
 import 'dotenv/config';
-import Docker from "dockerode";
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import config from "./config/index.js";
 
-import containerRoutes from "./routes/containers.js";
 import authRoutes from "./routes/auth.js";
-import fileRoutes from "./routes/files.js";
 import userRoutes from "./routes/users.js";
-import projectRoutes from "./routes/projects.js";
-import projectGpuRoutes from "./routes/projectGpu.js";
 import registrationRequestRoutes from "./routes/registrationRequests.js";
 import groupRoutes from "./routes/groups.js";
 import featuresRoutes from "./routes/features.js";
@@ -23,19 +18,13 @@ import { expireStaleInvites } from "./services/inviteExpiry.js";
 import { startAppUserGate } from "./services/appUserGate.js";
 import { startStablePoller, startLatestPoller } from "./services/slicerWebUpdater.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
-import { startBillingWatchdog } from "./gpu/billingWatchdog.js";
 import {
     startViewerSessionWatchdog,
     pruneExpiredViewerSessions,
-    stopAllPerUserSlicerGuiContainers,
-    stopAllPerUserTrameContainers
+    stopAllPerUserSlicerGuiContainers
 } from "./sessions/index.js";
 import { clearSessions } from "./sessions/leaseRegistry.js";
-import { warnIfGpuCredentialsKeyMissing } from "./gpu/credentials.js";
 import { warnIfAuthTokenKeyMissing } from "./auth/tokenCrypto.js";
-import { repairGpuCredentialsFromSeed } from "./gpu/repairCredentials.js";
-import ProjectGpu from "./models/ProjectGpu.js";
-import { restoreGpuViewerProxies } from "./gpu/gpuViewerProxy.js";
 import { initPayload, getPayloadClient } from "./payload/index.js";
 import { getUsersWithRealmRole } from "./services/keycloakAdmin.js";
 import { addGroupMember } from "./services/groupStore.js";
@@ -137,14 +126,6 @@ function startInviteExpiryWatchdog() {
 function warnIfWeakDemoSecrets() {
     if (config.isProduction) return;
 
-    const syncToken = (process.env.TRAME_SYNC_TOKEN || 'test-sync-token-local').trim();
-    if (!syncToken || syncToken === 'test-sync-token-local') {
-        console.warn(
-            '⚠️  TRAME_SYNC_TOKEN is unset or using the compose default. '
-            + 'Set a random token in .env for demo servers reachable from the internet.'
-        );
-    }
-
     const weakJwt = new Set([
         'please-change-this-to-a-secure-random-string-in-production',
         'dev-secret-CHANGE-IN-PRODUCTION'
@@ -155,11 +136,6 @@ function warnIfWeakDemoSecrets() {
         );
     }
 }
-
-// ---------------------
-// Docker Setup
-// ---------------------
-const docker = new Docker({ socketPath: config.docker.socketPath });
 
 // ---------------------
 // Express Backend Setup
@@ -197,15 +173,8 @@ announcementRoutes(app);
 viewerAuthRoutes(app);   // nginx auth_request for viewer containers
 notificationRoutes(app); // bell + Home "To do" (mentions)
 
-// Register file routes
-fileRoutes(app);
-
 // Register user routes
 userRoutes(app);
-
-// Register project routes
-projectRoutes(app);
-projectGpuRoutes(app);
 
 // Payload Cases (Phase 2) — /api/cases
 // caseCollaboratorsRoutes must come first: its /api/cases/lookup-user route
@@ -215,9 +184,6 @@ casesRoutes(app);
 workflowRoutes(app);     // /api/workflows
 caseWorkflowRoutes(app); // /api/cases/:id/workflows
 caseWorkflowRequestRoutes(app); // /api/cases/:id/workflows/requests…, /api/workflow-requests/pending
-
-// Register container routes
-containerRoutes(app);
 
 // Payload TUS upload route — registered after Payload initializes.
 // Must happen before error handlers so Express can match it.
@@ -234,17 +200,7 @@ app.listen(config.server.port, config.server.host, async () => {
     console.log(`Backend listening on ${config.server.host}:${config.server.port}`);
     console.log(`Environment: ${config.env}`);
     warnIfWeakDemoSecrets();
-    warnIfGpuCredentialsKeyMissing();
     warnIfAuthTokenKeyMissing();
-    try {
-        const { repaired } = await repairGpuCredentialsFromSeed();
-        if (repaired > 0) {
-            console.log(`GPU credential repair: restored ${repaired} project(s) from seed`);
-        }
-    } catch (err) {
-        console.warn('GPU credential repair on startup failed:', err.message);
-    }
-    startBillingWatchdog();
     startViewerSessionWatchdog();
     startInviteExpiryWatchdog();
     startDataRetentionSweep();
@@ -255,7 +211,6 @@ app.listen(config.server.port, config.server.host, async () => {
     try {
         clearSessions();
         await stopAllPerUserSlicerGuiContainers();
-        await stopAllPerUserTrameContainers();
     } catch (err) {
         console.warn('Viewer session startup cleanup failed:', err.message);
     }
@@ -263,11 +218,6 @@ app.listen(config.server.port, config.server.host, async () => {
         await pruneExpiredViewerSessions();
     } catch (err) {
         console.warn('Viewer session startup prune failed:', err.message);
-    }
-    try {
-        await restoreGpuViewerProxies(ProjectGpu.listRunningRemote());
-    } catch (err) {
-        console.warn('GPU viewer proxy restore on startup failed:', err.message);
     }
     if (config.isDevelopment) {
         console.log('⚠️  Running in DEVELOPMENT mode');

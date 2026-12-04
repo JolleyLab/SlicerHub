@@ -109,7 +109,7 @@ const REALM_CONFIG = {
     accessTokenLifespan:         300,   // 5 minutes
     // Keycloak sign-in session = how long a "session ended" popup can sign the user
     // back in without a password. Matches the app's normal session rules
-    // (docs/redirect-login-and-sessions-design.md): 30 min idle, 12 h absolute.
+    // (docs/auth.md): 30 min idle, 12 h absolute.
     ssoSessionIdleTimeout:       1800,  // 30 minutes
     ssoSessionMaxLifespan:       12 * 60 * 60, // 12 hours
 

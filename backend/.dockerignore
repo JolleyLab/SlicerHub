@@ -8,6 +8,14 @@ data
 data/**
 userFiles
 userFiles/**
+# Uploaded case files, avatars and workflow icons: data, never part of the image.
+caseFiles
+caseFiles/**
+avatars
+avatars/**
+workflowIcons
+workflowIcons/**
+data-seed
 *.db
 *.db-journal
 test-run.js

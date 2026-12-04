@@ -1,23 +1,14 @@
 import { attachViewerSessionLifecycle } from './utils/viewerSessionLifecycle.js';
-import {
-    VIEWER_KINDS,
-    VIEWER_RELEASE_MODES,
-    VIEWER_SESSION_SCOPES,
-    getViewerSessionEndpoints
-} from './utils/viewerLaunch.js';
+import { VIEWER_RELEASE_MODES, getViewerSessionEndpoints } from './utils/viewerLaunch.js';
 
 const params = new URLSearchParams(window.location.search);
-let projectId = params.get('projectId') || '';
-const shareToken = params.get('shareToken') || '';
-const sessionScope = params.get('sessionScope') || '';
-let fileName = params.get('fileName') || '';
+const fileName = params.get('fileName') || '';
 const simplified = params.get('simplified') === '1';
 const embedded = params.get('embed') === '1';
 const quick = params.get('quick') === '1';
-let sessionToken = params.get('sessionToken') || '';
-let seatId = params.get('seatId') || '';
-const fileId = params.get('fileId') || '';
-let vncPath = params.get('vnc') || '/slicer-gui/slicer-vnc.html?path=slicer-gui/websockify&autoconnect=true&scale=true';
+const sessionToken = params.get('sessionToken') || '';
+const seatId = params.get('seatId') || '';
+const vncPath = params.get('vnc') || '/slicer-gui/slicer-vnc.html?path=slicer-gui/websockify&autoconnect=true&scale=true';
 let sawVncConnected = false;
 
 const splash = document.getElementById('splash');
@@ -26,28 +17,9 @@ const subtitle = document.getElementById('subtitle');
 const reconnectBtn = document.getElementById('reconnect');
 const viewer = document.getElementById('viewer');
 
+/** The seat's heartbeat / stop / status URLs (same origin as this page). */
 function sessionEndpoints() {
-    if (shareToken || sessionScope === VIEWER_SESSION_SCOPES.SHARE) {
-        return getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.SHARE,
-            shareToken,
-            apiUrl: ''
-        });
-    }
-    if (sessionScope === VIEWER_SESSION_SCOPES.CASES) {
-        return getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES,
-            apiUrl: ''
-        });
-    }
-    if (!projectId) return null;
-    return getViewerSessionEndpoints({
-        kind: VIEWER_KINDS.SLICER_GUI,
-        projectId,
-        apiUrl: ''
-    });
+    return getViewerSessionEndpoints({ apiUrl: '' });
 }
 
 function setSplashMessage(heading, detail, { error = false } = {}) {
@@ -61,7 +33,7 @@ const BUSY_SPLASH = {
     queued: ['Opening viewer…', 'Waiting for the desktop…'],
     opening: ['Opening viewer…', 'Setting up the desktop…'],
     loading: ['Loading scene…', fileName ? `Loading ${fileName}` : 'Large scenes can take a minute…'],
-    preparing: ['Preparing viewer…', 'Getting everything ready for this project…']
+    preparing: ['Preparing viewer…', 'Getting everything ready…']
 };
 
 function applyBusySplash(message) {
@@ -178,75 +150,19 @@ async function heartbeatSession(token) {
     return response.ok;
 }
 
-async function reconnectSession() {
-    const endpoints = sessionEndpoints();
-    if (!endpoints?.reconnectUrl) return false;
-    setSplashMessage('Reconnecting…', 'Restoring your Full Slicer session');
-    const body = {
-        ...(fileId && Number(fileId) > 0 ? { fileId: Number(fileId) } : {}),
-        useSimplifiedViewer: simplified
-    };
-    if (seatId) body.seatId = Number(seatId);
-    const response = await fetch(endpoints.reconnectUrl, {
-        method: 'POST',
-        credentials: 'include',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-    });
-    if (!response.ok) {
-        return false;
-    }
-    const data = await response.json();
-    sessionToken = data.sessionToken || sessionToken;
-    if (data.seatId != null) {
-        seatId = String(data.seatId);
-    }
-    if (data.vncPath) {
-        vncPath = data.vncPath;
-    }
-    if (data.fileName && !fileName) {
-        // Prefer an existing display title from the opener; fall back to server file name.
-        fileName = data.fileName;
-    }
-    const url = new URL(window.location.href);
-    url.searchParams.set('sessionToken', sessionToken);
-    if (seatId) {
-        url.searchParams.set('seatId', seatId);
-    }
-    if (data.vncPath) {
-        url.searchParams.set('vnc', data.vncPath);
-    }
-    history.replaceState(null, '', url);
-    return true;
-}
-
 async function ensureViewerSession() {
-    if (shareToken || sessionScope === VIEWER_SESSION_SCOPES.CASES) {
-        if (sessionToken && await heartbeatSession(sessionToken)) {
-            return true;
-        }
-        return Boolean(sessionToken);
-    }
-    if (!projectId) {
-        return true;
-    }
     if (sessionToken && await heartbeatSession(sessionToken)) {
         return true;
     }
-    if (!fileId && !sessionToken) {
-        return false;
-    }
-    return reconnectSession();
+    return Boolean(sessionToken);
 }
 
 function startLifecycle() {
-    // When embedded in the app iframe, the parent page owns heartbeat/stop —
-    // except share links, where the shell does not run Full Slicer heartbeats.
-    const endpoints = sessionEndpoints();
-    if ((embedded && !shareToken) || !endpoints || !sessionToken) {
+    // When embedded in the app iframe, the parent page owns heartbeat/stop.
+    if (embedded || !sessionToken) {
         return;
     }
+    const endpoints = sessionEndpoints();
     lifecycle?.stopHeartbeat?.();
     lifecycle = attachViewerSessionLifecycle({
         sessionToken,
@@ -258,14 +174,7 @@ function startLifecycle() {
             sessionToken: token,
             ...(seatId ? { seatId: Number(seatId) } : {})
         }),
-        onAccessLost: (message) => showAccessLost(message),
-        onHeartbeatFailed: async () => {
-            if (accessLost) return;
-            const ok = await reconnectSession();
-            if (ok) {
-                startLifecycle();
-            }
-        }
+        onAccessLost: (message) => showAccessLost(message)
     });
 }
 
@@ -368,7 +277,7 @@ async function reconnectViewer() {
         if (!ok) {
             setSplashMessage(
                 'Unable to reconnect',
-                'Return to My Projects and open the viewer again.',
+                'Close the viewer and open the file again.',
                 { error: true }
             );
             return;
@@ -547,7 +456,7 @@ async function init() {
     if (!ready) {
         setSplashMessage(
             'Unable to connect',
-            'Return to My Projects and open Full Slicer again.',
+            'Close the viewer and open the file again.',
             { error: true }
         );
         return;

@@ -1,25 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import { createReadStream } from 'fs';
-import { OBJECT_KEY_PREFIX, CASE_KEY_PREFIX, AVATAR_KEY_PREFIX, WORKFLOW_ICON_KEY_PREFIX, ALLOWED_KEY_ROOTS } from './contract.js';
+import { CASE_KEY_PREFIX, AVATAR_KEY_PREFIX, WORKFLOW_ICON_KEY_PREFIX, ALLOWED_KEY_ROOTS } from './contract.js';
 
 class LocalStorage {
     get backend() {
         return 'local';
-    }
-
-    userDir(userId) {
-        return path.join(OBJECT_KEY_PREFIX, String(userId));
-    }
-
-    ensureUserDir(userId) {
-        const dir = this.userDir(userId);
-        fs.mkdirSync(dir, { recursive: true });
-        return dir;
-    }
-
-    relativeDbPathForUser(userId, fileName) {
-        return `${OBJECT_KEY_PREFIX}/${String(userId)}/${path.basename(fileName)}`;
     }
 
     relativeDbPathForCase(caseId, fileName) {
@@ -72,29 +58,10 @@ class LocalStorage {
     }
 
     /**
-     * Local disk: no presigned URLs. Object backend will return HTTPS URLs for GPU pull.
+     * Local disk: no presigned URLs. An object backend would return HTTPS URLs.
      */
     async getPresignedReadUrl() {
         return null;
-    }
-
-    async copy(sourceKey, targetKey) {
-        const src = this.resolvePath(sourceKey);
-        const dest = this.resolvePath(targetKey);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(src, dest);
-        return this.normalizeKey(targetKey);
-    }
-
-    async ensureStagedCopy({ sourceKey, userId, fileName }) {
-        const targetKey = this.relativeDbPathForUser(userId, fileName);
-        if (!(await this.exists(sourceKey))) {
-            throw new Error(`Source file not found: ${sourceKey}`);
-        }
-        if (!(await this.exists(targetKey))) {
-            await this.copy(sourceKey, targetKey);
-        }
-        return targetKey;
     }
 
     async delete(key) {

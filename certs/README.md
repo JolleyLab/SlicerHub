@@ -21,7 +21,6 @@ How it is wired:
   into the image's system CA store. It also points pip, requests, and Node at that store.
 - The Full Slicer base image also adds them to Slicer's own `Slicer.crt`.
 - `slicer-gui-gpu/build.ps1` and `build.sh` pass the folder with `--build-context`.
-- The Vast GPU image (`scripts/vast`) is not covered.
 - `payload-admin` runs a stock image, so it mounts this folder at `/certs`, and Node needs
   all the certificates in **one** file. Concatenate them into a `.pem` file (not `.crt`,
   so the builds don't install it twice), for example `corporate-ca-bundle.pem`. Then set

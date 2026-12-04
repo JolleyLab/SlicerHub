@@ -75,11 +75,6 @@ export class LocalSlicerViewerOptions extends LitElement {
                 color: color-mix(in srgb, var(--color-text-secondary) 70%, #fff);
             }
 
-            .readonly {
-                font-size: 0.85rem;
-                color: var(--color-text-secondary);
-            }
-
             code {
                 font-size: 0.8em;
             }
@@ -90,9 +85,7 @@ export class LocalSlicerViewerOptions extends LitElement {
         return {
             useFullSlicer: { type: Boolean },
             useSimplifiedViewer: { type: Boolean },
-            canEdit: { type: Boolean },
-            disabled: { type: Boolean },
-            showComposeHint: { type: Boolean }
+            disabled: { type: Boolean }
         };
     }
 
@@ -100,9 +93,7 @@ export class LocalSlicerViewerOptions extends LitElement {
         super();
         this.useFullSlicer = false;
         this.useSimplifiedViewer = false;
-        this.canEdit = true;
         this.disabled = false;
-        this.showComposeHint = true;
     }
 
     get normalized() {
@@ -139,7 +130,7 @@ export class LocalSlicerViewerOptions extends LitElement {
         });
     }
 
-    renderEditable() {
+    render() {
         const { useFullSlicer, useSimplifiedViewer } = this.normalized;
         return html`
             <div class="options">
@@ -170,30 +161,6 @@ export class LocalSlicerViewerOptions extends LitElement {
                 ` : ''}
             </div>
         `;
-    }
-
-    renderReadonly() {
-        const { useFullSlicer, useSimplifiedViewer } = this.normalized;
-        let summary = t('viewers.localTrame');
-        if (useFullSlicer && useSimplifiedViewer) {
-            summary = t('viewers.readonlySimplified');
-        } else if (useFullSlicer) {
-            summary = t('viewers.readonlyFull');
-        }
-
-        return html`
-            <div class="options">
-                <div class="readonly">${summary}</div>
-                ${this.showComposeHint && useFullSlicer ? html`
-                    <div class="hint">
-                    </div>
-                ` : ''}
-            </div>
-        `;
-    }
-
-    render() {
-        return this.canEdit ? this.renderEditable() : this.renderReadonly();
     }
 }
 

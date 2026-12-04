@@ -1,0 +1,56 @@
+# Case files, uploads and the in-browser viewer
+
+## Storage
+
+Payload's `attachments` collection holds each file's metadata; the bytes are stored under an **object key**, never a host path:
+
+```
+caseFiles/{uploadId}
+```
+
+| `STORAGE_BACKEND` | Status | Where |
+|---|---|---|
+| `local` (default) | In use | `backend/caseFiles/` on disk (kept out of git and out of the backend image) |
+| `object` | Planned | Any S3-API store (MinIO, R2, B2, Azure via an S3 endpoint) |
+
+The contract is `backend/src/storage/contract.js`. For object storage: implement `storage/objectStorage.js` with any S3-API client, wire it in `storage/index.js`, and return signed URLs from `getPresignedReadUrl()` so browsers download directly. Planned settings: `OBJECT_STORAGE_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY`, `_PREFIX`, `_FORCE_PATH_STYLE`, `_REGION`. Uploads would then use an S3 or Azure TUS data store in place of `@tus/file-store` (no route changes).
+
+## Uploads
+
+Files are uploaded with the resumable **TUS** protocol in 8 MB chunks (`dev/services/tusUpload.js`, a small in-house client), so large files show real progress, survive dropped connections and stay under proxy body limits.
+
+- Route: `/api/cases/:caseId/files/tus` (`backend/src/routes/caseTus.js`). Case admins and collaborators can upload; read-only members can't.
+- When the last chunk arrives, the backend creates the `attachments` record (owner = the uploader's Keycloak sub) with `storage_key = caseFiles/{uploadId}`.
+- A 401 mid-upload opens the "session ended" dialog and resumes after sign-in ([auth.md](./auth.md)). Signing out with uploads running asks first.
+
+## Downloads
+
+`GET /api/cases/:id/attachments/:attachmentId` streams the file to any case member (a redirect to a signed URL once object storage exists). Deleting is for the uploader or a case admin. Viewers load files through the same route; nothing here is DRM: a file loaded into a viewer is in the browser's memory.
+
+## SlicerWeb (in-browser viewer)
+
+"Open with… → SlicerWeb" runs 3D Slicer compiled to WebAssembly in the browser ([lassoan/SlicerWeb](https://github.com/lassoan/SlicerWeb)). No server session or GPU is used. A case's workflow chooses the extensions and start module.
+
+- **Builds aren't in this repo.** Prebuilt sites live in a private deploy repo, one force-pushed branch per channel: `deploy/stable` and `deploy/latest` of [JolleyLab/SlicerHeartWebViewer-app](https://github.com/JolleyLab/SlicerHeartWebViewer-app) (`SLICERWEB_REPO_URL` to change it).
+- **Updates.** With a deploy key, GitHub App or token (`.env.example`; a repo admin grants it), the backend (`services/slicerWebUpdater.js`) keeps `data/slicerweb-stable/` and `data/slicerweb-latest/` current (about 640 MB each): stable every 4 hours, latest every 5 minutes, and on demand from Settings. People pick Default, Latest or Stable in Settings; until a latest build is present, latest opens stable and Settings says so.
+- **By hand:** `scripts/fetch-slicerweb.sh --channel stable|latest` (or `.ps1`) with your own GitHub access. Run it **before** `docker compose up -d`; if compose ran first, Docker created the folder empty and root-owned, and nginx answers 403. Fix: `docker compose stop nginx && rmdir <folder>`, fetch again, `docker compose up -d nginx`. If `data/` isn't writable by you, set `SLICERWEB_STABLE_DIR` / `SLICERWEB_LATEST_DIR` (for the script and in `.env`).
+- **Permissions.** nginx's workers run as uid 101, so the folder and every directory above it must be traversable: e.g. `chmod o+x "$HOME"` and `chmod -R a+rX <folder>`. Check with `docker exec -u nginx nginx ls /usr/share/slicerweb-stable`.
+- **Serving.** nginx serves the channels at `/slicerweb/stable/` and `/slicerweb/latest/` on the app's origin, which lets the cases page reach the frame's `slicerWeb` bridge. `nginx/default.conf` declares the `.mjs` MIME type (missing from stock `mime.types`; browsers refuse modules served as octet-stream).
+- **First start** downloads the runtime and is slow; SlicerWeb's service worker caches it. A bad cached response survives a normal reload: clear site data.
+- **Saving** a scene uploads it back to the case: overwrite, or save as a new file.
+
+## `.mcs` files (Materialise Mimics)
+
+A `.mcs` file is a SQLite database (magic bytes `SQLite format 3`). The cases page loads it with SlicerHeart's `MimicsProject` reader by name (its confidence is 0 in the WASM build); if that fails (no SlicerHeart) Slicer picks a reader, so a missing extension shows in its messages.
+
+Slicer saves scenes as `.mrb` (a ZIP of `scene.mrml` and data files), not as Mimics projects, and Mimics-only data (masks, measurements, object properties) isn't carried over. So saving a `.mcs` asks: **keep the original** and add a new `.mrb`, or **replace it** with the `.mrb`. Exporting back to Mimics isn't supported by SlicerHeart.
+
+## Accessibility (WCAG 2.0 AA, desktop)
+
+Checked with axe-core (light and dark), hand-measured contrast, keyboard only and 200% zoom. Keep when this code changes:
+
+- **No timers on messages:** nothing disappears by itself (2.2.1).
+- **Screen readers** hear status changes (e.g. a download's progress) through polite `role="status"` live regions.
+- **Keyboard:** drag-and-drop always has the Add file button as its equivalent. The "Open with" menu takes focus and supports arrows, Home, End, Escape and Tab. The viewer overlay is a modal dialog: focus moves in, the page behind is `inert`, and focus returns to the opener.
+- **Colours** come from theme tokens (`--color-text-primary`, `--color-focus`, `--color-status-error-fg`); the primary colour is too dark for text in dark mode.
+- Not covered: phone layouts, real screen-reader testing, and SlicerWeb itself.
