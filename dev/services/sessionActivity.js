@@ -2,7 +2,7 @@
  * Real use, for the session idle timeout.
  *
  * Only real use keeps a session alive: keys, pointer, wheel and touch — in the page and
- * inside same-origin viewer frames (Slicer Web, Full Slicer's noVNC, Trame), which the
+ * inside same-origin viewer frames (Slicer Web, Full Slicer's noVNC), which the
  * old timer couldn't see. Background polling and heartbeats don't count.
  *
  *   - activity is reported to the server (POST /api/auth/activity) at most once a minute;
@@ -11,7 +11,7 @@
  *     page is hidden behind the sign-in dialog (unsaved work stays in memory);
  *   - in procedure mode there is no idle timeout (setIdleExempt(true)).
  *
- * docs/redirect-login-and-sessions-design.md ("Normal sessions").
+ * docs/auth.md ("Sessions").
  */
 
 const EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'];

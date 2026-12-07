@@ -2,8 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     VIEWER_KINDS,
-    VIEWER_SESSION_SCOPES,
     getViewerSessionEndpoints,
+    buildViewerStopBody,
     buildSlicerGuiLoaderUrl,
     buildSlicerWebUrl,
 } from '../../../dev/utils/viewerLaunch.js';
@@ -20,61 +20,40 @@ describe('buildSlicerWebUrl', () => {
 
 const BASE = 'http://example.com';
 
-describe('getViewerSessionEndpoints — CASES scope', () => {
-    it('heartbeat points at /api/cases/full-slicer-heartbeat', () => {
-        const { heartbeatUrl } = getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES,
-            apiUrl: BASE,
+describe('getViewerSessionEndpoints: a Full Slicer seat opened from a case', () => {
+    it('heartbeat, stop and status point at /api/cases', () => {
+        assert.deepEqual(getViewerSessionEndpoints({ apiUrl: BASE }), {
+            heartbeatUrl: `${BASE}/api/cases/full-slicer-heartbeat`,
+            stopUrl: `${BASE}/api/cases/full-slicer-stop`,
+            statusUrl: `${BASE}/api/cases/full-slicer-status`,
         });
-        assert.equal(heartbeatUrl, `${BASE}/api/cases/full-slicer-heartbeat`);
-    });
-
-    it('stop points at /api/cases/full-slicer-stop', () => {
-        const { stopUrl } = getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES,
-            apiUrl: BASE,
-        });
-        assert.equal(stopUrl, `${BASE}/api/cases/full-slicer-stop`);
-    });
-
-    it('status URL is provided', () => {
-        const { statusUrl } = getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES,
-            apiUrl: BASE,
-        });
-        assert.equal(statusUrl, `${BASE}/api/cases/full-slicer-status`);
-    });
-
-    it('does not include a reconnect URL (cases have no reconnect flow)', () => {
-        const { reconnectUrl } = getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES,
-            apiUrl: BASE,
-        });
-        assert.equal(reconnectUrl, null);
     });
 });
 
-describe('buildSlicerGuiLoaderUrl — the loader page learns its session scope', () => {
-    // Without it, a case's Full Slicer loader can't find its status/heartbeat endpoints.
-    it('carries sessionScope=cases for a case viewer', () => {
+describe('buildViewerStopBody', () => {
+    it('soft-releases a Full Slicer seat by default, with its seat', () => {
+        assert.deepEqual(
+            buildViewerStopBody({ kind: VIEWER_KINDS.SLICER_GUI, sessionToken: 't', seatId: '2' }),
+            { sessionToken: 't', seatId: 2, mode: 'soft' },
+        );
+    });
+});
+
+describe('buildSlicerGuiLoaderUrl', () => {
+    it('carries the seat and file, and nothing from the removed project or share viewers', () => {
         const url = new URL(buildSlicerGuiLoaderUrl({
-            fileId: 'f1', sessionToken: 't', sessionScope: VIEWER_SESSION_SCOPES.CASES, embed: true,
-            baseHref: `${BASE}/`,
+            fileId: 'f1', sessionToken: 't', seatId: 2, embed: true, baseHref: `${BASE}/cases`,
         }));
-        assert.equal(url.searchParams.get('sessionScope'), 'cases');
+        assert.equal(url.origin + url.pathname, `${BASE}/slicer-gui-loader.html`);
+        assert.equal(url.searchParams.get('fileId'), 'f1');
+        assert.equal(url.searchParams.get('seatId'), '2');
+        assert.equal(url.searchParams.get('embed'), '1');
+        for (const gone of ['projectId', 'shareToken', 'sessionScope']) assert.equal(url.searchParams.has(gone), false);
     });
+});
 
-    it('leaves it out for a project viewer (found from projectId)', () => {
-        const url = new URL(buildSlicerGuiLoaderUrl({ projectId: 3, fileId: 'f1', baseHref: `${BASE}/` }));
-        assert.equal(url.searchParams.get('sessionScope'), null);
-        assert.equal(url.searchParams.get('projectId'), '3');
-    });
-
-    it('there is no Directus scope any more', () => {
-        assert.equal('DIRECTUS' in VIEWER_SESSION_SCOPES, false);
+describe('viewers', () => {
+    it('only Full Slicer and SlicerWeb are left', () => {
+        assert.deepEqual(Object.values(VIEWER_KINDS).sort(), ['slicer-gui', 'slicerweb']);
     });
 });

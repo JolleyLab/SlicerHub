@@ -7,7 +7,7 @@
  * every waiting request is retried. Nothing on the page is reloaded, so unsaved work
  * (e.g. a scene in the viewer) stays in memory.
  *
- * docs/redirect-login-and-sessions-design.md ("Session ended mid-work").
+ * docs/auth.md ("Sessions").
  */
 
 let handler = null;

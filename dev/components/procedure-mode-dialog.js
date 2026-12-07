@@ -8,7 +8,7 @@ import { openKeycloakPopup } from '../services/keycloakPopup.js';
  * Every time: choose how long, acknowledge what it means, and confirm with the password
  * on Keycloak's page in a popup (always asked, even with a live Keycloak sign-in; the
  * backend checks it was this account and a fresh sign-in).
- * docs/redirect-login-and-sessions-design.md ("Procedure mode").
+ * docs/auth.md ("Procedure mode").
  *
  * Fires `procedure-mode-started` with { until, openEnded }.
  */

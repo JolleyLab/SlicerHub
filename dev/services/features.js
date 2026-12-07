@@ -72,7 +72,6 @@ export function loadAppFeatures() {
                 inviteEmail: data?.inviteEmail === true,
                 slicerWebLatest: data?.slicerWebLatest === true,
                 slicerWebDefaultChannel: data?.slicerWebDefaultChannel === 'latest' ? 'latest' : 'stable',
-                myFiles: data?.myFiles === true,
                 auth: Object.freeze(auth)
             });
             featuresLoaded = true;

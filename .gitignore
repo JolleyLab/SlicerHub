@@ -24,7 +24,6 @@ data/
 !data/slicer-gui/.gitkeep
 !data/slicer-addons/
 !data/slicer-addons/.gitkeep
-trame-server/userFiles/
 
 # Environment variables (may contain secrets)
 .env
@@ -41,10 +40,6 @@ yarn-error.log*
 # Local dev overrides
 docker-compose.local.yml
 scripts/local/
-tests/full-slicer/accounts.json
-tests/full-slicer/accounts.auto-*.json
-tests/full-slicer/results/
-full-slicer-load-results/
 
 # OS files
 .DS_Store

@@ -1,14 +1,14 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
-import db from '../db/database.js';
+import {
+    findSessionByJti, deleteSessionByJti, deleteSessionsByKcSid, deleteSessionsByUser, deleteExpiredSessions,
+} from '../auth/sessionStore.js';
 import config from '../config/index.js';
 import { UnauthorizedError, ForbiddenError } from '../utils/errors.js';
 import { msg } from '../i18n/index.js';
 import { getCurrentAccount } from '../auth/accountRefresh.js';
 import { isAppUserGateReady } from '../services/appUserGate.js';
 import { endKeycloakSession } from '../services/keycloakAdmin.js';
-import { recordAuthEvent } from '../auth/auditLog.js';
-import { getAuthProviderName } from '../auth/index.js'; // circular, but only called at run time
 
 /**
  * What an account still waiting for approval may call: who am I (to show the
@@ -93,15 +93,20 @@ export async function authenticateToken(req, res, next) {
         const decoded = jwt.verify(token, JWT_SECRET);
 
         // Check if token is blacklisted (session deleted)
-        const session = db.prepare('SELECT id, last_activity, procedure_until, procedure_open_ended FROM sessions WHERE token_jti = ?')
-            .get(decoded.jti);
+        const session = await findSessionByJti(decoded.jti);
 
         if (!session) {
             scheduleLocalViewerCleanup(decoded.userId, 'invalid-session');
             throw new UnauthorizedError(msg('auth.session_invalid'), null, 'auth.session_invalid');
         }
 
-        // Session rules (docs/redirect-login-and-sessions-design.md, "Sessions"):
+        // Back-channel logout that arrived while the store was unavailable.
+        if (session.kc_sid && pendingKcLogouts.has(session.kc_sid)) {
+            await deleteSessionByJti(decoded.jti);
+            throw new UnauthorizedError(msg('auth.session_invalid'), null, 'auth.session_invalid');
+        }
+
+        // Session rules (docs/auth.md, "Sessions"):
         //   procedure mode — exempt from idle and the 12 h limit until procedure_until,
         //                    then over (the workstation is not left signed in);
         //   otherwise      — 30 min idle, where only real use counts (POST /api/auth/activity
@@ -109,20 +114,20 @@ export async function authenticateToken(req, res, next) {
         const procedureUntilMs = session.procedure_until ? parseDbTime(session.procedure_until) : null;
         if (procedureUntilMs) {
             if (Date.now() >= procedureUntilMs) {
-                endSession(decoded.jti); // records procedure_mode_end / ran_out
+                await endSession(decoded.jti); // records procedure_mode_end / ran_out
                 throw new UnauthorizedError(msg('auth.procedure_mode_ended'), 'PROCEDURE_MODE_ENDED', 'auth.procedure_mode_ended');
             }
         } else {
             const lastActivityMs = session.last_activity ? parseDbTime(session.last_activity) : 0;
             const idleLimitMs = SESSION_IDLE_MINUTES * 60 * 1000;
             if (!lastActivityMs || (Date.now() - lastActivityMs) > idleLimitMs) {
-                endSession(decoded.jti);
+                await endSession(decoded.jti);
                 scheduleLocalViewerCleanup(decoded.userId, 'idle-timeout');
                 throw new UnauthorizedError(msg('auth.session_inactivity_timeout'), 'SESSION_IDLE', 'auth.session_inactivity_timeout');
             }
             // Also covers tokens issued before the 12 h limit (they carried 7 days).
             if (Number(decoded.iat) && (Date.now() / 1000 - Number(decoded.iat)) > SESSION_MAX_SECONDS) {
-                endSession(decoded.jti);
+                await endSession(decoded.jti);
                 throw new UnauthorizedError(msg('auth.token_expired'), 'SESSION_MAX_AGE', 'auth.token_expired');
             }
         }
@@ -135,14 +140,14 @@ export async function authenticateToken(req, res, next) {
         if (decoded.keycloakSub && config.auth?.provider === 'keycloak') {
             const account = await getCurrentAccount(decoded.keycloakSub);
             if (account.active === false) {
-                deleteAllUserSessions(decoded.userId);
+                await deleteSessionsByUser(decoded.userId);
                 throw new UnauthorizedError(msg('auth.session_invalid'), null, 'auth.session_invalid');
             }
             // Keycloak's "log out user" stamps notBefore on the account: sessions
             // signed in before it are over. Both are whole seconds, so a session from the
             // same second counts as before (safer: at worst one extra sign-in).
             if (account.notBefore && Number(decoded.iat) <= account.notBefore) {
-                endSession(decoded.jti);
+                await endSession(decoded.jti);
                 throw new UnauthorizedError(msg('auth.session_invalid'), null, 'auth.session_invalid');
             }
             if (account.active === true) {
@@ -187,9 +192,9 @@ export async function authenticateToken(req, res, next) {
         } else if (error.name === 'TokenExpiredError') {
             const authHeader = req.headers['authorization'];
             const rawToken = authHeader && authHeader.split(' ')[1] || req.cookies?.token;
-            const decoded = decodeToken(rawToken);
+            const decoded = verifiedTokenClaims(rawToken);
             if (decoded?.jti) {
-                endSession(decoded.jti);
+                await endSession(decoded.jti).catch((err) => console.warn('[auth] Could not end expired session:', err?.message));
             }
             scheduleLocalViewerCleanup(decoded?.userId, 'token-expired');
             next(new UnauthorizedError(msg('auth.token_expired'), null, 'auth.token_expired'));
@@ -201,41 +206,9 @@ export async function authenticateToken(req, res, next) {
     }
 }
 
-/**
- * Store session in database
- */
-export function storeSession(userId, tokenJti, expiresAt, userAgent, {
-    kcSid = null, idTokenEnc = null, procedureUntil = null, procedureOpenEnded = false,
-} = {}) {
-    db.prepare(`
-        INSERT INTO sessions (user_id, token_jti, expires_at, last_activity, user_agent, kc_sid, id_token_enc, procedure_until, procedure_open_ended)
-        VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)
-    `).run(userId, tokenJti, expiresAt, userAgent, kcSid, idTokenEnc, procedureUntil, procedureOpenEnded ? 1 : 0);
-}
-
-/** Real use reported by the page: slides the idle window. */
-export function touchSessionActivity(sessionId) {
-    db.prepare('UPDATE sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = ?').run(sessionId);
-}
-
-/**
- * End procedure mode on a session: back to normal rules, idle window restarts now.
- * @returns {boolean} whether procedure mode was on (false: another request already ended it)
- */
-export function clearSessionProcedure(sessionId) {
-    return db.prepare('UPDATE sessions SET procedure_until = NULL, procedure_open_ended = 0, last_activity = CURRENT_TIMESTAMP WHERE id = ? AND procedure_until IS NOT NULL')
-        .run(sessionId).changes > 0;
-}
-
-/**
- * SQLite CURRENT_TIMESTAMP is "YYYY-MM-DD HH:MM:SS" in UTC with no zone marker;
- * ISO strings (procedure_until) carry one. Parse both as UTC.
- */
+/** Session times are ISO strings; 0 when missing or unreadable. */
 function parseDbTime(value) {
-    const s = String(value || '');
-    if (!s) return 0;
-    const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
-    const ms = Date.parse(iso);
+    const ms = Date.parse(String(value || ''));
     return Number.isFinite(ms) ? ms : 0;
 }
 
@@ -244,10 +217,10 @@ function parseDbTime(value) {
  * the Keycloak link { kcSid, idTokenEnc } and procedure mode { procedureUntil,
  * procedureOpenEnded }. Nulls/false when there is no such session.
  */
-export function getSessionOidc(tokenJti) {
+export async function getSessionOidc(tokenJti) {
     const empty = { kcSid: null, idTokenEnc: null, procedureUntil: null, procedureOpenEnded: false };
     if (!tokenJti) return empty;
-    const row = db.prepare('SELECT kc_sid, id_token_enc, procedure_until, procedure_open_ended FROM sessions WHERE token_jti = ?').get(tokenJti);
+    const row = await findSessionByJti(tokenJti);
     if (!row) return empty;
     return {
         kcSid: row.kc_sid || null,
@@ -258,46 +231,39 @@ export function getSessionOidc(tokenJti) {
 }
 
 /**
- * Every session delete goes through here. A session whose procedure mode has run out
- * records procedure_mode_end / ran_out as it goes, however it ends: a request after the
- * end time, the token expiring with it, the page's own sign-out, or the hourly sweep
- * (browser closed). The read and delete run back to back (synchronous), so concurrent
- * requests can't record it twice. Returns rows deleted.
+ * Back-channel logouts whose rows couldn't be deleted (store unavailable). Refused in
+ * authenticateToken and retried hourly; in memory, so a restart forgets them.
  */
-function deleteSessionsWhere(where, ...args) {
-    const withProcedure = db.prepare(`SELECT user_id, procedure_until FROM sessions WHERE (${where}) AND procedure_until IS NOT NULL`).all(...args);
-    const deleted = db.prepare(`DELETE FROM sessions WHERE ${where}`).run(...args)?.changes ?? 0;
-    for (const row of withProcedure) {
-        if (parseDbTime(row.procedure_until) <= Date.now()) {
-            recordAuthEvent({ event: 'procedure_mode_end', provider: getAuthProviderName(), userId: row.user_id, detail: 'ran_out' });
-        }
-    }
-    return deleted;
-}
+const pendingKcLogouts = new Set();
 
-/** End every app session tied to a Keycloak session (back-channel logout). Returns rows deleted. */
-export function deleteSessionsByKcSid(kcSid) {
+/** Back-channel logout. Returns rows deleted, or null when held as pending. */
+export async function applyBackchannelLogout(kcSid) {
     if (!kcSid) return 0;
-    return deleteSessionsWhere('kc_sid = ?', kcSid);
+    try {
+        const deleted = await deleteSessionsByKcSid(kcSid);
+        pendingKcLogouts.delete(kcSid);
+        return deleted;
+    } catch (err) {
+        pendingKcLogouts.add(kcSid);
+        console.error('[auth] Back-channel logout held as pending, session store unavailable:', err?.message);
+        return null;
+    }
 }
 
-/**
- * Delete a session row only. For a new sign-in replacing the browser's old session,
- * which may share the same Keycloak sign-in; everything else uses endSession().
- */
-export function deleteSession(tokenJti) {
-    deleteSessionsWhere('token_jti = ?', tokenJti);
+async function retryPendingKcLogouts() {
+    for (const kcSid of [...pendingKcLogouts]) await applyBackchannelLogout(kcSid);
 }
 
 /**
  * End a session: sign-out, idle, procedure mode over, 12 h limit, token expired.
- * Its Keycloak sign-in ends too, so a refresh asks for the password instead of
+ * (deleteSessionByJti alone is for a new sign-in replacing the browser's old session,
+ * which may share the same Keycloak sign-in.) Its Keycloak sign-in ends too, so a refresh asks for the password instead of
  * silently signing back in (someone walking up to a timed-out screen).
  */
-export function endSession(tokenJti) {
+export async function endSession(tokenJti) {
     if (!tokenJti) return;
-    const row = db.prepare('SELECT kc_sid FROM sessions WHERE token_jti = ?').get(tokenJti);
-    deleteSession(tokenJti);
+    const row = await findSessionByJti(tokenJti);
+    await deleteSessionByJti(tokenJti);
     if (row?.kc_sid) {
         endKeycloakSession(row.kc_sid).catch((err) => {
             console.warn('[auth] Could not end the Keycloak sign-in:', err?.message);
@@ -305,30 +271,17 @@ export function endSession(tokenJti) {
     }
 }
 
-/**
- * Delete all sessions for a user
- */
-export function deleteAllUserSessions(userId) {
-    deleteSessionsWhere('user_id = ?', userId);
-}
+// Every hour: clean up expired sessions and retry pending back-channel logouts.
+setInterval(() => {
+    deleteExpiredSessions().catch((err) => console.warn('[auth] Expired session cleanup failed:', err?.message));
+    retryPendingKcLogouts();
+}, 60 * 60 * 1000);
 
-/**
- * Clean up expired sessions. expires_at is an ISO string, so datetime() puts it in
- * CURRENT_TIMESTAMP's form before comparing (as text, "T" sorts after " ").
- */
-export function cleanExpiredSessions() {
-    deleteSessionsWhere('datetime(expires_at) < CURRENT_TIMESTAMP');
-}
-
-// Clean up expired sessions every hour
-setInterval(cleanExpiredSessions, 60 * 60 * 1000);
-
-/**
- * Decode token without verification (for getting jti to logout)
- */
-export function decodeToken(token) {
+/** Claims of a token this server signed (expired or not), else null. For sign-out paths. */
+export function verifiedTokenClaims(token) {
+    if (!token) return null;
     try {
-        return jwt.decode(token);
+        return jwt.verify(token, JWT_SECRET, { ignoreExpiration: true });
     } catch {
         return null;
     }

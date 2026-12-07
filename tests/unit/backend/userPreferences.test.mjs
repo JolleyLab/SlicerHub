@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeUserPreferences, mergeUserPreferences, parseUserPreferencesJson } from '../../../backend/src/gpu/userPreferences.js';
+import { normalizeUserPreferences, mergeUserPreferences } from '../../../backend/src/services/userPreferences.js';
 
 test('preferences saved before the home layout existed still load, with the default layout', () => {
-    const prefs = parseUserPreferencesJson(JSON.stringify({ theme: 'dark', useFullSlicer: true, useSimplifiedViewer: false }));
+    const prefs = normalizeUserPreferences({ theme: 'dark', useFullSlicer: true, useSimplifiedViewer: false });
     assert.equal(prefs.theme, 'dark');
     assert.equal(prefs.useFullSlicer, true);
     assert.deepEqual(prefs.homeLayout.widgets, [
@@ -33,7 +33,7 @@ test('changing the theme keeps the saved layout, and saving a layout keeps the t
 });
 
 test('garbage stored as preferences falls back to defaults instead of failing', () => {
-    for (const raw of ['not json', '{"homeLayout":', null, '']) {
-        assert.equal(parseUserPreferencesJson(raw).homeLayout.widgets.length, 3);
+    for (const raw of [null, undefined, {}, { homeLayout: 'not a layout' }, { homeLayout: { widgets: 7 } }]) {
+        assert.equal(normalizeUserPreferences(raw).homeLayout.widgets.length, 3);
     }
 });

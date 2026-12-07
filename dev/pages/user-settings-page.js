@@ -448,7 +448,6 @@ export class UserSettingsPage extends LitElement {
                 .isOrgAdmin=${this.isOrgAdmin || false}
                 .isRegistrationReviewer=${this.isRegistrationReviewer || false}
                 selectedMenuKey=""
-                homeHref="/file-manager"
                 homeLabel=${t('common.home')}
                 pageTitle=${t('settings.title')}
                 @menu-selection-change=${this.handleMenuSelectionChange}
@@ -640,8 +639,6 @@ export class UserSettingsPage extends LitElement {
                             <local-slicer-viewer-options
                                 .useFullSlicer=${this.useFullSlicer}
                                 .useSimplifiedViewer=${this.useSimplifiedViewer}
-                                .canEdit=${true}
-                                .showComposeHint=${true}
                                 @options-change=${(e) => this.handleViewerOptionsChange(e)}
                             ></local-slicer-viewer-options>
                         </section>

@@ -35,7 +35,6 @@ import { deepActiveElement } from '../utils/focus.js';
 import {
     VIEWER_KINDS,
     VIEWER_RELEASE_MODES,
-    VIEWER_SESSION_SCOPES,
     defaultReleaseModeForClose,
     getViewerSessionEndpoints,
     buildViewerStopBody,
@@ -352,10 +351,7 @@ export class CasesPage extends LitElement {
 
         this._handleBeforeUnload = () => {
             if (!this.showIframe || !this._viewerSessionToken) return;
-            const { stopUrl } = getViewerSessionEndpoints({
-                kind: VIEWER_KINDS.SLICER_GUI,
-                sessionScope: VIEWER_SESSION_SCOPES.CASES
-            });
+            const { stopUrl } = getViewerSessionEndpoints();
             stopViewerSession({
                 stopUrl,
                 sessionToken: this._viewerSessionToken,
@@ -1432,10 +1428,7 @@ export class CasesPage extends LitElement {
 
     startHeartbeat() {
         this.stopHeartbeat();
-        const { heartbeatUrl } = getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES
-        });
+        const { heartbeatUrl } = getViewerSessionEndpoints();
         const ping = () => {
             sendViewerHeartbeat({
                 sessionToken: this._viewerSessionToken,
@@ -1474,10 +1467,7 @@ export class CasesPage extends LitElement {
     }
 
     _releaseViewerSession(sessionToken, seatId) {
-        const { stopUrl } = getViewerSessionEndpoints({
-            kind: VIEWER_KINDS.SLICER_GUI,
-            sessionScope: VIEWER_SESSION_SCOPES.CASES
-        });
+        const { stopUrl } = getViewerSessionEndpoints();
         return stopViewerSession({
             stopUrl,
             sessionToken,
@@ -1677,7 +1667,6 @@ export class CasesPage extends LitElement {
                 vncPath: data.vncPath || data.slicerGuiUrl || '',
                 sessionToken: this._viewerSessionToken,
                 seatId: this._viewerSeatId,
-                sessionScope: VIEWER_SESSION_SCOPES.CASES,
                 simplified: this.viewerSimplified,
                 embed: true,
                 quick: false
@@ -2381,7 +2370,6 @@ export class CasesPage extends LitElement {
                 .isOrgAdmin=${this.isOrgAdmin || false}
                 .isRegistrationReviewer=${this.isRegistrationReviewer || false}
                 selectedMenuKey="cases"
-                homeHref="/file-manager"
                 homeLabel="Home"
                 @menu-selection-change=${this.handleMenuSelectionChange}
             >
@@ -2829,7 +2817,6 @@ export class CasesPage extends LitElement {
                 .isOrgAdmin=${this.isOrgAdmin || false}
                 .isRegistrationReviewer=${this.isRegistrationReviewer || false}
                 selectedMenuKey="cases"
-                homeHref="/file-manager"
                 homeLabel="Home"
                 @menu-selection-change=${this.handleMenuSelectionChange}
             >${content}</page-layout-template>

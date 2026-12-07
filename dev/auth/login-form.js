@@ -47,7 +47,7 @@ const KNOWN_ERRORS = [
  * Keycloak's pages (styled as SlicerHub), so a signed-out visit goes straight there and
  * comes back to the same page. This card is shown only when there is something to say
  * first: a sign-in that failed, or procedure mode that ended.
- * docs/redirect-login-and-sessions-design.md ("Login flow").
+ * docs/auth.md ("Sign-in and sign-out").
  */
 export class LoginForm extends LitElement {
     static get styles() {
