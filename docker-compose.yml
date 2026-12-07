@@ -39,6 +39,8 @@ services:
       - JWT_SECRET=${JWT_SECRET:-}
       # Host repo path for nested `docker run -v` (Windows Docker Desktop / DinD binds).
       - HOST_WORKSPACE_ROOT=${HOST_WORKSPACE_ROOT:-${PWD}}
+      # d3d12 = GPU OpenGL in Full Slicer seats on Docker Desktop/WSL2 (see .env.example)
+      - CONTAINER_GL_MODE=${CONTAINER_GL_MODE:-}
       - SLICER_GUI_IMAGE=${SLICER_GUI_IMAGE:-slicer-web-slicer-gui:local}
       # Seats get their own network (shared only with nginx + backend) so a seat's Slicer
       # Python console cannot reach the other services, the databases or Redis.
