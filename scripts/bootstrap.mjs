@@ -185,6 +185,14 @@ function run(label, cmd, args = []) {
     }
 }
 
+/** Rows in the Payload admin's own login table, or null if it can't be read. */
+function payloadAdminUserCount(env) {
+    const out = spawnSync('docker', ['compose', 'exec', '-T', 'payload-db', 'psql', '-tA',
+        '-U', env.PAYLOAD_DB_USER || 'payload', '-d', 'payload', '-c', 'select count(*) from users'],
+    { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
+    return out.status === 0 ? Number(out.stdout.trim()) : null;
+}
+
 function runScript(scriptPath, args = []) {
     // Invoke sub-script directly via the Node binary — spawnSync without shell
     // so a path with spaces (e.g. C:\Program Files\nodejs\node.exe) is not split.
@@ -285,13 +293,18 @@ async function main() {
         run('npm install', 'docker', ['compose', 'run', '--rm', '--no-deps', 'payload-admin', 'npm', 'install']);
         ok('payload-admin/package-lock.json up to date');
 
-        step('Starting payload-admin service');
-        run('docker compose up payload-admin', 'docker', ['compose', 'up', '-d', 'payload-admin']);
+        // Recreated, not just started: `up -d` leaves a running container on the
+        // node_modules it loaded before the install above.
+        step('Restarting payload-admin service');
+        run('docker compose up payload-admin', 'docker', ['compose', 'up', '-d', '--force-recreate', 'payload-admin']);
         ok('payload-admin starting (Next.js dev — takes ~30s on first request)');
 
         if (!isUpdate) {
             step('Provisioning Payload admin user');
             runScript(path.join(__dirname, 'setup-payload-admin.mjs'));
+        } else if (payloadAdminUserCount(finalEnv) === 0) {
+            warn('No Payload admin account yet (only needed to sign in at http://localhost:3001/admin).');
+            warn('Create one with: node scripts/setup-payload-admin.mjs');
         }
     }
 
