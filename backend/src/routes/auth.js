@@ -15,7 +15,8 @@ import { sendRegistrationReceivedEmail } from '../services/mail.js';
 import { requireAllowedWebOrigin } from '../auth/originCheck.js';
 import { recordAuthEvent } from '../auth/auditLog.js';
 import config from '../config/index.js';
-import { msg } from '../i18n/index.js';
+import { msg, MESSAGE_LOCALE } from '../i18n/index.js';
+import { escapeHtml, escapeAttr } from '../utils/html.js';
 import express from 'express';
 import multer from 'multer';
 import {
@@ -37,15 +38,18 @@ import jwtLib from 'jsonwebtoken';
 function sendPopupResult(res, { ok, code = null }) {
     const origin = (() => { try { return new URL(config.publicAppUrl).origin; } catch { return '*'; } })();
     const message = JSON.stringify({ type: 'slicerhub:signed-in', ok, code });
-    const text = ok ? 'You are signed in. You can close this window.' : 'Sign-in did not complete. You can close this window and try again.';
+    const key = ok ? 'auth.popup_signed_in' : 'auth.popup_failed';
+    // If the page is still there after window.close() (iOS Safari keeps the tab open),
+    // the status switches to the "switch back to your SlicerHub tab" text.
     res.status(200).type('html').send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>SlicerHub sign-in</title>
+<html lang="${escapeAttr(MESSAGE_LOCALE)}"><head><meta charset="utf-8"><title>${escapeHtml(msg('auth.popup_title'))}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="font-family:-apple-system,'Segoe UI',Roboto,sans-serif;padding:24px;color:#040316;background:#ecf4f9">
-<p>${text}</p>
+<p id="status" role="status" data-still-open="${escapeAttr(msg(`${key}_open`))}">${escapeHtml(msg(key))}</p>
 <script>
 try { if (window.opener) window.opener.postMessage(${message}, ${JSON.stringify(origin)}); } catch (e) {}
 window.close();
+setTimeout(function () { var s = document.getElementById('status'); s.textContent = s.dataset.stillOpen; }, 300);
 </script>
 </body></html>`);
 }
@@ -294,7 +298,7 @@ export default function authRoutes(app) {
             recordAuthEvent({ event: 'password_change', provider: 'keycloak-redirect', userId: result.user.id });
         }
         if (procedure) {
-            recordAuthEvent({ event: 'procedure_mode_start', provider: 'keycloak-redirect', userId: result.user.id, detail: procedure.procedureOpenEnded ? 'until_ended' : `${procedure.hours}h` });
+            recordAuthEvent({ event: 'procedure_mode_start', provider: getAuthProviderName(), userId: result.user.id, detail: procedure.procedureOpenEnded ? 'until_ended' : `${procedure.hours}h` });
         }
         if (result.popup) return sendPopupResult(res, { ok: true });
         res.redirect(302, result.returnTo);
@@ -312,8 +316,8 @@ export default function authRoutes(app) {
 
     /** End procedure mode: back to normal session rules (idle window restarts now). */
     app.post('/api/auth/procedure-mode/end', requireAllowedWebOrigin, authenticateToken, asyncHandler(async (req, res) => {
-        if (req.user.procedureUntil) {
-            await clearSessionProcedure(req.user.sessionId);
+        // Only the request that clears it records the end (double-click, two tabs).
+        if (req.user.procedureUntil && await clearSessionProcedure(req.user.sessionId)) {
             recordAuthEvent({ event: 'procedure_mode_end', provider: getAuthProviderName(), userId: req.user.id, detail: 'ended_by_user' });
         }
         res.json({ procedureMode: { active: false } });
