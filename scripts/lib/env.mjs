@@ -1,9 +1,6 @@
 /**
  * Shared helpers for the setup scripts (bootstrap, setup-*): reading and updating
  * the repo's .env, and asking questions on the terminal.
- *
- * migrate-from-directus.mjs keeps its own copies on purpose: it is run on its own, on
- * whichever machine holds the data.
  */
 
 import fs from 'fs';

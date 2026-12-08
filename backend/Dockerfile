@@ -3,7 +3,7 @@
 FROM scratch AS certs
 
 # Use a Node LTS image
-FROM node:20
+FROM node:24
 
 COPY --from=certs . /usr/local/share/ca-certificates/extra/
 RUN if ls /usr/local/share/ca-certificates/extra/*.crt >/dev/null 2>&1; then update-ca-certificates; fi
