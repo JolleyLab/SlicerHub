@@ -1,6 +1,5 @@
 import { buildConfig } from 'payload'
 import { postgresAdapter } from '@payloadcms/db-postgres'
-import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import { ALL_COLLECTIONS, Users, SiteAnnouncement } from '../backend/src/payload/collections.js'
 import { resolvePayloadSecret } from '../backend/src/payload/secret.js'
 
@@ -13,7 +12,6 @@ export default buildConfig({
     db: postgresAdapter({
         pool: { connectionString: process.env.PAYLOAD_DATABASE_URI },
     }),
-    editor: lexicalEditor(),
     admin: {
         user: Users.slug,
     },

@@ -204,7 +204,7 @@ services:
   # Payload CMS admin UI (opt-in: docker compose --profile payload up)
   # Access: http://localhost:3001/admin  First run: create account via setup-payload-admin.mjs
   payload-admin:
-    image: node:20-alpine
+    image: node:24-alpine
     container_name: payload-admin
     working_dir: /app
     volumes:
@@ -214,7 +214,7 @@ services:
       - ./certs:/certs:ro
     ports:
       - "127.0.0.1:3001:3001"
-    command: ["sh", "-c", "test -d node_modules/next && test -d node_modules/payload || npm install --legacy-peer-deps; exec npm run dev -- -p 3001"]
+    command: ["sh", "-c", "test -d node_modules/next && test -d node_modules/payload || npm install; exec npm run dev -- -p 3001"]
     environment:
       - PAYLOAD_DATABASE_URI=${PAYLOAD_DATABASE_URI}
       - PAYLOAD_SECRET=${PAYLOAD_SECRET}

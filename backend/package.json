@@ -8,7 +8,7 @@
     "author": "The Polymer Authors",
     "license": "BSD-3-Clause",
     "dependencies": {
-        "@payloadcms/db-postgres": "^3.0.0",
+        "@payloadcms/db-postgres": "^3.94.2",
         "@tus/file-store": "^2.1.1",
         "@tus/server": "^2.4.6",
         "cookie-parser": "^1.4.6",
@@ -21,10 +21,9 @@
         "jsonwebtoken": "^9.0.2",
         "multer": "^2.0.2",
         "nodemailer": "^6.10.1",
-        "payload": "^3.0.0",
+        "payload": "^3.94.2",
         "pg": "^8.11.0",
-        "sharp": "^0.35.5",
-        "undici": "^7.29.1"
+        "undici": "^7.30.5"
     },
     "scripts": {
         "start": "node src/server.js"
