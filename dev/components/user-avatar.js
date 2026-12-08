@@ -80,7 +80,7 @@ export class UserAvatar extends LitElement {
             }
             :host-context([data-theme='dark']) .circle {
                 background: color-mix(in srgb, #c5cce6 55%, #5b7cff);
-                color: var(--color-primary);
+                color: #111827;
             }
             .circle.tinted { background: var(--tint); color: #fff; }
             :host-context([data-theme='dark']) .circle.tinted { background: var(--tint-dark); color: #111827; }

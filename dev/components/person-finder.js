@@ -39,7 +39,8 @@ export function personSubLine(user) {
  *   disabled
  *
  * Events:
- *   person-picked  detail: { user } for someone found, { email } for an email with no account
+ *   person-picked          detail: { user } for someone found, { email } for an email with no account
+ *   person-query-changed   the text was edited: the host drops an earlier pick and its messages
  *
  * reset() clears the input, results and the remembered searches (call it when the host closes).
  */
@@ -211,6 +212,7 @@ export class PersonFinder extends LitElement {
     _onInput(event) {
         this._query = event.target.value;
         this._open = true;
+        this.dispatchEvent(new CustomEvent('person-query-changed', { bubbles: true, composed: true }));
         clearTimeout(this._timer);
         this._seq += 1; // anything still in flight is now stale
         this._busy = false;
@@ -223,13 +225,19 @@ export class PersonFinder extends LitElement {
         this._timer = setTimeout(() => this._searchName(text), SEARCH_DELAY_MS);
     }
 
+    /** The list is drawn: focused, something typed, and rows or a message to show. */
+    _panelVisible(options = this._options) {
+        return this._open && !!this._query.trim() && (options.length > 0 || !!this._message);
+    }
+
     _onKeyDown(event) {
         const options = this._options;
         const move = (step) => {
             event.preventDefault();
             this._open = true;
             if (!options.length) return;
-            let i = this._active;
+            // Nothing highlighted yet: ↓ goes to the first row, ↑ to the last.
+            let i = this._active >= 0 ? this._active : (step > 0 ? -1 : options.length);
             for (let n = 0; n < options.length; n++) {
                 i = (i + step + options.length) % options.length;
                 if (!options[i].disabled) { this._active = i; return; }
@@ -237,7 +245,7 @@ export class PersonFinder extends LitElement {
         };
         if (event.key === 'ArrowDown') move(1);
         else if (event.key === 'ArrowUp') move(-1);
-        else if (event.key === 'Escape' && this._open) {
+        else if (event.key === 'Escape' && this._panelVisible(options)) {
             event.preventDefault();
             event.stopPropagation(); // close the list, not the dialog around it
             this._open = false;
@@ -270,8 +278,8 @@ export class PersonFinder extends LitElement {
             if (seq !== this._seq) return null;
             if (error?.status === 429) {
                 const seconds = error.retryAfter || 60;
-                this._show(seconds < 90
-                    ? t('people.tooManySearches', { seconds })
+                this._show(seconds <= 60
+                    ? t('people.tooManySearches')
                     : t('people.tooManySearchesMinutes', { minutes: Math.ceil(seconds / 60) }), true);
                 return null;
             }
@@ -346,7 +354,7 @@ export class PersonFinder extends LitElement {
 
     render() {
         const options = this._options;
-        const open = this._open && !!this._query.trim() && (options.length > 0 || !!this._message);
+        const open = this._panelVisible(options);
         const activeId = open && this._active >= 0 && this._active < options.length ? `option-${this._active}` : '';
         return html`
             <div class="box ${open ? 'open' : ''}">

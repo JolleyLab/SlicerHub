@@ -613,6 +613,7 @@ export class AdminGroupsPage extends LitElement {
                     .excludeIds=${members.map((m) => m.kcSub)}
                     ?disabled=${this._addBusy}
                     @person-picked=${(e) => this._addPicked(e)}
+                    @person-query-changed=${() => { this._addError = ''; }}
                 ></person-finder>
             ` : ''}
         `;

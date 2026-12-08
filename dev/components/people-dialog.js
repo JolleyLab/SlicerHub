@@ -141,6 +141,7 @@ export class PeopleDialog extends LitElement {
             pendingInvites: { type: Array },
             inviting: { type: Boolean },
             lookupMessage: { type: String },
+            lookupIsError: { type: Boolean },
             matchedUser: { type: Object },
             /** Email with no account yet — offer a signup invite */
             unknownEmail: { type: String },
@@ -173,6 +174,7 @@ export class PeopleDialog extends LitElement {
         this.pendingInvites = [];
         this.inviting = false;
         this.lookupMessage = '';
+        this.lookupIsError = false;
         this.matchedUser = null;
         this.unknownEmail = '';
         this.inviteRole = '';
@@ -213,6 +215,7 @@ export class PeopleDialog extends LitElement {
         );
         this.pendingInvites = Array.isArray(options.pendingInvites) ? options.pendingInvites : [];
         this.lookupMessage = '';
+        this.lookupIsError = false;
         this.matchedUser = null;
         this.unknownEmail = '';
         this.inviteRole = '';
@@ -270,6 +273,7 @@ export class PeopleDialog extends LitElement {
 
     /** From person-finder: someone found by name or email, or an email with no account yet. */
     handlePicked(event) {
+        this.lookupIsError = false;
         const { user, email } = event.detail || {};
         this.matchedUser = user || null;
         this.unknownEmail = user ? '' : String(email || '');
@@ -277,13 +281,24 @@ export class PeopleDialog extends LitElement {
         this.lookupMessage = this.unknownEmail ? t('people.noAccountYet') : '';
     }
 
+    /** The finder's text changed: an earlier pick (and what was said about it) no longer applies. */
+    handleQueryChanged() {
+        this.matchedUser = null;
+        this.unknownEmail = '';
+        this.inviteRole = '';
+        this.lookupMessage = '';
+        this.lookupIsError = false;
+    }
+
     async handleAddMatched() {
         if ((!this.matchedUser && !this.unknownEmail) || !this.inviteRole || this.inviting) return;
+        this.lookupIsError = false;
         const email = String(this.matchedUser?.email || this.unknownEmail || '').trim();
         // Someone found by name has no email here: they're invited by account id.
         const userId = this.matchedUser && !email ? String(this.matchedUser.id) : '';
         if (!email && !userId) {
             this.lookupMessage = t('people.noEmailOnFile');
+            this.lookupIsError = true;
             return;
         }
 
@@ -336,6 +351,7 @@ export class PeopleDialog extends LitElement {
         this.matchedUser = null;
         this.inviteRole = '';
         this.lookupMessage = '';
+        this.lookupIsError = false;
     }
 
     get unaddedGroups() {
@@ -476,9 +492,10 @@ export class PeopleDialog extends LitElement {
                     .excludeIds=${this.members.map((m) => m.id)}
                     ?disabled=${this.saving || this.inviting}
                     @person-picked=${(e) => this.handlePicked(e)}
+                    @person-query-changed=${() => this.handleQueryChanged()}
                 ></person-finder>
                 ${this.lookupMessage ? html`
-                    <p class="invite-status ${/added|sent|notified|waiting|ready|copied|create one|email/i.test(this.lookupMessage) ? '' : (target ? '' : 'error')}">${this.lookupMessage}</p>
+                    <p class="invite-status ${this.lookupIsError ? 'error' : ''}">${this.lookupMessage}</p>
                 ` : ''}
                 ${chip ? html`
                     <div class="invite-match">
