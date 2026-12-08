@@ -77,6 +77,11 @@ mock.module('../../../backend/src/services/keycloakAdmin.js', {
             const users = kc.directory.filter((u) => [u.firstName, u.lastName].some(hit));
             return { users: users.slice(0, max).map((u) => ({ preferredName: '', ...u })), truncated: users.length >= max };
         },
+        findUsersByFirstAndLast: async (first, last) => {
+            kc.namePartCalls.push(`pair:${first}+${last}`);
+            const has = (n, p) => (n || '').toLowerCase().includes(p.toLowerCase());
+            return kc.directory.filter((u) => has(u.firstName, first) && has(u.lastName, last)).map((u) => ({ preferredName: '', ...u }));
+        },
         getUserAccountState: async (sub) => kc.accountStates[sub] ?? { exists: true, enabled: true, realmRoles: ['app-user'], notBefore: 0 },
         kcDisplayName: (user) => {
             if (!user) return '';
@@ -280,7 +285,8 @@ test('the old public invite-link endpoints no longer exist', () => {
 test('lookup-user 404s when no account matches', async () => {
     payloadClient = fakePayload();
     const res = await call('GET', '/api/cases/lookup-user', { user: ADMIN_USER, query: { email: 'nobody@x.org' } });
-    assert.equal(res.status, 404);
+    assert.equal(res.error.statusCode, 404);
+    assert.equal(res.error.messageKey, 'user_lookup.no_account');
 });
 
 test('lookup-user rejects a value with no @', async () => {
@@ -294,13 +300,13 @@ test('exact email lookup is limited to 10 a minute per person', async () => {
     const user = { id: 40, role: 'user', keycloakSub: 'kc-email-limit' };
     for (let i = 0; i < 10; i++) {
         const ok = await call('GET', '/api/cases/lookup-user', { user, query: { email: `n${i}@x.org` } });
-        assert.equal(ok.status, 404);
+        assert.equal(ok.error.statusCode, 404);
     }
     const res = await call('GET', '/api/cases/lookup-user', { user, query: { email: 'n10@x.org' } });
     assert.equal(res.error.statusCode, 429);
     // Someone else's limit is separate.
     const other = await call('GET', '/api/cases/lookup-user', { user: { id: 41, role: 'user', keycloakSub: 'kc-other' }, query: { email: 'n@x.org' } });
-    assert.equal(other.status, 404);
+    assert.equal(other.error.statusCode, 404);
 });
 
 // --------------------------------------------------------------------------
@@ -406,6 +412,16 @@ test('when Keycloak has more than 50 partial matches, whole-name matches are sti
     assert.deepEqual(kc.namePartCalls, ['lee', 'exact:lee']);
 });
 
+test('someone who turned off "find me by name" cannot be added by account id, except by a platform admin', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()], 'user-preferences': [{ id: 1, keycloak_sub: 'kc-found', findable_by_name: false }] });
+    foundByName();
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+    const byCollab = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { userId: 'kc-found' } });
+    assert.equal(byCollab.error.statusCode, 404);
+    const byAdmin = await call('POST', '/api/cases/1/invites', { user: SITE_ADMIN, body: { userId: 'kc-found', role: 'read_only' } });
+    assert.equal(byAdmin.body.status, 'added');
+});
+
 test('an inactive account is skipped and the next match takes its place', async () => {
     payloadClient = fakePayload();
     kc.directory = Array.from({ length: 30 }, (_, i) => ({ id: `kc-sam-${i}`, firstName: 'Sam', lastName: `Surname${String(i).padStart(2, '0')}` }));
@@ -424,6 +440,29 @@ test('a short word is fine alongside one of 3 letters or more, but not on its ow
     assert.deepEqual((await searchAs('ann wu')).body.users.map((u) => u.id), ['kc-ann-wu']);
     assert.equal((await searchAs('wu')).error.statusCode, 400);
     assert.equal((await searchAs('an wu')).error.statusCode, 400);
+});
+
+test('when Keycloak has more than 50 for the longest word, first and last name are also searched together', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        ...Array.from({ length: 60 }, (_, i) => ({ id: `kc-chris-${i}`, firstName: `Christopher${i}`, lastName: 'Smith' })),
+        { id: 'kc-christine', firstName: 'Christine', lastName: 'Wong' },
+    ];
+    // The mock returns Keycloak's first 50, which leaves Christine out.
+    const res = await searchAs('christ wong');
+    assert.deepEqual(res.body.users.map((u) => u.id), ['kc-christine']);
+    assert.ok(kc.namePartCalls.includes('pair:christ+wong'));
+});
+
+test('"more matches" is only said when the list is full, not just because Keycloak had 50', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        ...Array.from({ length: 60 }, (_, i) => ({ id: `kc-ash-${i}`, firstName: `Ashlee${i}`, lastName: 'Kathleen' })),
+        { id: 'kc-lee', firstName: 'Lee', lastName: 'Park' },
+    ];
+    const res = await searchAs('lee');
+    assert.deepEqual(res.body.users.map((u) => u.id), ['kc-lee']);
+    assert.equal(res.body.hasMore, false);
 });
 
 test('wildcards and quotes are stripped, and fewer than 3 letters is rejected', async () => {
@@ -634,13 +673,28 @@ test('only platform admins (and each person themselves) see emails in the member
     assert.equal(self.email, 'collab@x.org'); // their own
     assert.equal('email' in noName, false);
     assert.equal('username' in noName, false);
-    assert.equal(noName.displayName, ''); // not the email it used to fall back to
+    assert.equal(noName.displayName, 'Unnamed member'); // not the email it used to fall back to
     assert.equal('email' in asCollab.body.owner, false);
     assert.equal(asCollab.body.owner.displayName, 'Ada Lovelace');
 
     const asSiteAdmin = await call('GET', '/api/cases/1/collaborators', { user: SITE_ADMIN });
     assert.equal(asSiteAdmin.body.collaborators[1].email, 'noname@x.org');
     assert.equal(asSiteAdmin.body.owner.email, 'owner@x.org');
+});
+
+test('saving the people list returns it without other people\'s emails, as GET does', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    kc.collaborators = [
+        { id: 'kc-collab', email: 'collab@x.org', username: 'collab@x.org', firstName: 'Cy', lastName: 'Collab', role: 'collaborator' },
+    ];
+    const res = await call('PUT', '/api/cases/1/collaborators', {
+        user: ADMIN_USER, body: { collaborators: [{ id: 'kc-collab', role: 'collaborator' }] },
+    });
+    assert.equal(res.status, 200);
+    const collab = res.body.collaborators.find((c) => c.id === 'kc-collab');
+    assert.equal('email' in collab, false);
+    assert.equal('username' in collab, false);
+    assert.equal(collab.displayName, 'Cy Collab');
 });
 
 test('GET collaborators includes the owner profile shape when the case has an owner', async () => {
@@ -780,7 +834,7 @@ test("a collaborator's invite of someone found by name shows their name, never t
     // The same person can't be proposed twice, however they were found.
     kc.usersByEmail['found@x.org'] = kc.usersBySub['kc-found'];
     const again = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { email: 'found@x.org' } });
-    assert.equal(again.status, 409);
+    assert.equal(again.error.statusCode, 409);
 
     // The admin's approval list names them too.
     const bell = await call('GET', '/api/cases/invites/pending-approval', { user: ADMIN_USER });
@@ -802,7 +856,51 @@ test('a collaborator cannot submit a second pending invite for the same email', 
     });
     groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
     const res = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { email: 'x@x.org' } });
-    assert.equal(res.status, 409);
+    assert.equal(res.error.statusCode, 409);
+    assert.equal(res.error.messageKey, 'user_lookup.invite_pending');
+});
+
+test('an invite made before the person had an account still counts when they are later invited by name', async () => {
+    payloadClient = fakePayload({
+        cases: [makeCase()],
+        'case-invites': [{ id: 1, case: 1, status: 'pending_approval', kind: 'signup', invitee_email: 'found@x.org', keycloak_user_id: null, role: 'collaborator' }],
+    });
+    foundByName();
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+    const res = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { userId: 'kc-found' } });
+    assert.equal(res.error.statusCode, 409);
+    assert.equal(payloadClient.rows['case-invites'].length, 1);
+});
+
+test("a collaborator's invite by email gets the same reply whether or not the email has an account", async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    foundByName();
+    kc.usersByEmail['found@x.org'] = kc.usersBySub['kc-found'];
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+    const known = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { email: 'found@x.org' } });
+    const unknown = await call('POST', '/api/cases/1/invites', { user: COLLAB_USER, body: { email: 'nobody@x.org' } });
+    assert.deepEqual(known.body, { status: 'pending_approval', invitee: { email: 'found@x.org' } });
+    assert.deepEqual(unknown.body, { status: 'pending_approval', invitee: { email: 'nobody@x.org' } });
+});
+
+test('invites by email are limited to 10 a minute per person; invites by account id are not counted', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    const inviter = { id: 60, role: 'user', keycloakSub: 'kc-invite-limit' };
+    groupAccess.roleFromGroups['kc-invite-limit:1'] = 'collaborator';
+    for (let i = 0; i < 10; i++) {
+        const ok = await call('POST', '/api/cases/1/invites', { user: inviter, body: { email: `p${i}@x.org` } });
+        assert.equal(ok.status, 201);
+    }
+    foundByName();
+    const byId = await call('POST', '/api/cases/1/invites', { user: inviter, body: { userId: 'kc-found' } });
+    assert.equal(byId.status, 201);
+    const warn = mock.method(console, 'warn', () => {});
+    try {
+        const limited = await call('POST', '/api/cases/1/invites', { user: inviter, body: { email: 'p10@x.org' } });
+        assert.equal(limited.error.statusCode, 429);
+    } finally {
+        warn.mock.restore();
+    }
 });
 
 test('inviting the case owner is rejected — they already have admin access', async () => {

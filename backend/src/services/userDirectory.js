@@ -13,9 +13,13 @@
  */
 
 import { getPayloadClient } from '../payload/index.js';
-import { findUsersByNamePart, getUserAccountState, getKeycloakUser, findUserByEmail } from './keycloakAdmin.js';
+import { findUsersByNamePart, findUsersByFirstAndLast, getUserAccountState, getKeycloakUser, findUserByEmail } from './keycloakAdmin.js';
 import { hasAppAccess } from '../auth/providers/keycloak.js';
 import { avatarUrlFor } from './avatars.js';
+import { msg } from '../i18n/index.js';
+import { displayNameWithoutEmail } from './personName.js';
+
+export { displayNameWithoutEmail };
 
 /** Letters in the longest typed word. Other words can be shorter ("ann wu"). */
 export const NAME_SEARCH_MIN_LENGTH = 3;
@@ -99,10 +103,15 @@ export async function searchUsersByName(raw, { includeUnfindable = false } = {})
 
     let { users: candidates, truncated } = await findUsersByNamePart(longest, CANDIDATE_LIMIT);
     if (truncated) {
-        // Keycloak's 50 come in its own order, so whole-name matches ("Lee" among the
-        // Leesons) could be missing: ask for those too.
-        const { users: exact } = await findUsersByNamePart(longest, CANDIDATE_LIMIT, { exact: true });
-        candidates = [...new Map([...exact, ...candidates].map((u) => [u.id, u])).values()];
+        // Keycloak's 50 come in its own order, so the person wanted could be missing. Also ask
+        // for whole-name matches ("Lee" among the Leesons) and, when more than one word was
+        // typed, first and last name together ("christ wong" among all the Christophers).
+        const pairs = words.slice(0, 3).flatMap((a, i, few) => few.filter((_, j) => j !== i).map((b) => [a, b]));
+        const extra = await Promise.all([
+            findUsersByNamePart(longest, CANDIDATE_LIMIT, { exact: true }).then((r) => r.users),
+            ...pairs.map(([first, last]) => findUsersByFirstAndLast(first, last, CANDIDATE_LIMIT)),
+        ]);
+        candidates = [...new Map([...extra.flat(), ...candidates].map((u) => [u.id, u])).values()];
     }
 
     let matches = candidates.filter((u) => matchesNameStart(u, words));
@@ -130,25 +139,20 @@ export async function searchUsersByName(raw, { includeUnfindable = false } = {})
         domain: emailDomain(u.email),
         avatarUrl: await avatarUrlFor(u.id),
     })));
-    return { hasMore: shown.length > NAME_SEARCH_MAX_RESULTS || truncated, users };
+    // More than can be shown; or the list is full and Keycloak had more it didn't send.
+    const hasMore = shown.length > NAME_SEARCH_MAX_RESULTS || (truncated && shown.length >= NAME_SEARCH_MAX_RESULTS);
+    return { hasMore, users };
 }
 
-/**
- * For display only (invite lists, member lists): the name a person goes by, i.e. their preferred
- * name if set, else first + last; '' when neither is set. Search never looks at preferred names
- * (matchesNameStart). Never falls back to the username, which in this realm is the email address.
- */
-export function displayNameWithoutEmail(user) {
-    return String(user?.preferredName || [user?.firstName, user?.lastName].filter(Boolean).join(' ')).trim();
-}
 
 /**
  * A person as shown to someone who isn't a platform admin: name and picture, without the email
- * or username (the username is the email here).
+ * or username (the username is the email here). Someone with no name yet (usually an invitee
+ * who hasn't set up their account) is an "Unnamed member".
  */
 export function withoutContactDetails(person) {
     const { email, username, ...rest } = person;
-    return { ...rest, displayName: displayNameWithoutEmail(person) };
+    return { ...rest, displayName: displayNameWithoutEmail(person) || msg('user_lookup.unnamed_member') };
 }
 
 /** App admins and org admins: they find everyone and see everyone's email. */
@@ -170,14 +174,18 @@ export function contactDetailsFor(req, accountIdOf = (person) => person.id) {
 
 /**
  * The person being added to a case or group: by account id when they were found by name
- * search (only an active, approved account), otherwise by exact email (any account, as before).
- * Null when there's no such person.
+ * search, otherwise by exact email (any account, as before). Null when there's no such person.
+ * By id, only someone name search could have returned: an active, approved account, and (unless
+ * `includeUnfindable`, for platform admins) not someone who turned off "find me by name", whose
+ * id may be known from a shared case.
  */
-export async function findPersonToAdd({ userId, email }) {
+export async function findPersonToAdd({ userId, email }, { includeUnfindable = false } = {}) {
     if (userId) {
         if (String(userId).length > 128) return null;
         const user = await getKeycloakUser(userId);
-        return user && await isActiveAppUser(user.id) ? user : null;
+        if (!user || !(await isActiveAppUser(user.id))) return null;
+        if (!includeUnfindable && (await getUnfindableSubs([user.id])).has(user.id)) return null;
+        return user;
     }
     return email ? findUserByEmail(String(email).trim()) : null;
 }

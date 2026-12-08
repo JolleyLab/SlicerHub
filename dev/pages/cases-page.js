@@ -2790,7 +2790,7 @@ export class CasesPage extends LitElement {
                                 .filter((c, i, all) => c.id && c.type !== 'group' && all.findIndex((x) => x.id === c.id) === i)
                                 .map((c) => ({
                                     id:        c.id,
-                                    name:      c.displayName || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c.id,
+                                    name:      c.displayName || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || t('people.unknownUser'),
                                     avatarUrl: c.avatarUrl || null,
                                 }))}
                             emptyMessage=${this.sessionMeta?.comments?.loaded === false

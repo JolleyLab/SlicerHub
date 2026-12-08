@@ -7,8 +7,8 @@ import { msg } from '../i18n/index.js';
 import { getPayloadClient } from '../payload/index.js';
 import { getKeycloakUser, kcDisplayName } from '../services/keycloakAdmin.js';
 import { avatarUrlFor } from '../services/avatars.js';
-import { findPersonToAdd, contactDetailsFor } from '../services/userDirectory.js';
-import { emailLookupLimits } from '../middleware/userLookupLimits.js';
+import { findPersonToAdd, contactDetailsFor, isPlatformAdmin } from '../services/userDirectory.js';
+import { addByEmailLimits } from '../middleware/userLookupLimits.js';
 import { CAPABILITIES } from '../services/groupCapabilities.js';
 import { removeGroupFromAllCases } from '../services/caseGroupAccess.js';
 import {
@@ -197,10 +197,10 @@ export default function groupRoutes(app) {
     // --- Group manager: add a member by email, or by account id (found by name search) ---
     app.post('/api/my-groups/:groupId/members',
         authenticateToken,
-        ...emailLookupLimits,
+        ...addByEmailLimits,
         asyncHandler(async (req, res) => {
             await assertGroupManager(req, req.params.groupId);
-            const user = await findPersonToAdd(req.body || {});
+            const user = await findPersonToAdd(req.body || {}, { includeUnfindable: isPlatformAdmin(req) });
             if (!user) throw new NotFoundError(msg('groups.user_not_found'), null, 'groups.user_not_found');
             try {
                 const member = await addGroupMember(req.params.groupId, user.id);
@@ -325,13 +325,13 @@ export default function groupRoutes(app) {
     app.post('/api/admin/groups/:id/members',
         authenticateToken,
         ...requireOrgAdmin,
-        ...emailLookupLimits,
+        ...addByEmailLimits,
         asyncHandler(async (req, res) => {
             const { email, userId } = req.body || {};
             if (!email && !userId) {
                 throw new ValidationError(msg('groups.user_id_required'), null, 'groups.user_id_required');
             }
-            const user = await findPersonToAdd({ email, userId });
+            const user = await findPersonToAdd({ email, userId }, { includeUnfindable: isPlatformAdmin(req) });
             if (!user) {
                 throw new NotFoundError(msg('groups.user_not_found'), null, 'groups.user_not_found');
             }

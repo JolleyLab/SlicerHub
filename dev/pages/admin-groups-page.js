@@ -291,7 +291,7 @@ export class AdminGroupsPage extends LitElement {
         }
     }
 
-    /** From person-finder: add whoever was picked (by account id). An email with no account can't join a group. */
+    /** From person-finder: add whoever was picked. An email with no account can't join a group. */
     async _addPicked(event) {
         const { user } = event.detail || {};
         if (!this._selectedGroup || this._addBusy) return;
@@ -303,7 +303,9 @@ export class AdminGroupsPage extends LitElement {
         this._addBusy = true;
         try {
             const add = this.isOrgAdmin ? addGroupMember : addMyGroupMember;
-            await add(this._selectedGroup.id, { userId: user.id });
+            // Found by email: add by email, as before (any account with that address). Found by
+            // name: by account id, which must be an active, approved account.
+            await add(this._selectedGroup.id, user.email ? { email: user.email } : { userId: user.id });
             await this._reloadSelectedGroup();
         } catch (err) {
             this._addError = err?.message || t('errors.generic');
@@ -564,11 +566,13 @@ export class AdminGroupsPage extends LitElement {
         return html`
             ${members.length > 0 ? html`
                 <ul class="member-list">
-                    ${members.map(m => html`
+                    ${members.map(m => {
+                        const name = m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' ');
+                        return html`
                         <li class="member-row">
                             <person-chip
                                 .avatarUrl=${m.avatarUrl || ''}
-                                .name=${m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' ')}
+                                .name=${name}
                                 .secondaryLine=${m.email || ''}
                                 .colorKey=${m.kcSub}
                             ></person-chip>
@@ -583,8 +587,8 @@ export class AdminGroupsPage extends LitElement {
                                     </label>
                                 </div>
                                 <button class="danger-button" type="button"
-                                    title="Remove ${m.displayName || `${m.firstName} ${m.lastName}`}"
-                                    aria-label="Remove ${m.displayName || `${m.firstName} ${m.lastName}`}"
+                                    title=${t('people.removePerson', { name })}
+                                    aria-label=${t('people.removePerson', { name })}
                                     @click=${() => this._removeMember(m.id)}>
                                     ${ICON_TRASH}
                                 </button>
@@ -595,7 +599,8 @@ export class AdminGroupsPage extends LitElement {
                                 <span></span>
                             `}
                         </li>
-                    `)}
+                    `;
+                    })}
                 </ul>
             ` : html`<p style="font-size:13px;color:var(--color-text-secondary)">${t('groups.noMembers')}</p>`}
 

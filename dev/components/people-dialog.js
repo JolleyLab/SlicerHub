@@ -304,6 +304,7 @@ export class PeopleDialog extends LitElement {
                 } else {
                     this.lookupMessage = t('people.personAdded');
                 }
+                this.renderRoot?.querySelector('person-finder')?.reset?.();
                 this.dispatchEvent(new CustomEvent('people-invited', {
                     detail: result || {},
                     bubbles: true,

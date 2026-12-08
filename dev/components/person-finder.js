@@ -269,7 +269,10 @@ export class PersonFinder extends LitElement {
         } catch (error) {
             if (seq !== this._seq) return null;
             if (error?.status === 429) {
-                this._show(t('people.tooManySearches', { seconds: error.retryAfter || 60 }), true);
+                const seconds = error.retryAfter || 60;
+                this._show(seconds < 90
+                    ? t('people.tooManySearches', { seconds })
+                    : t('people.tooManySearchesMinutes', { minutes: Math.ceil(seconds / 60) }), true);
                 return null;
             }
             return { error };
@@ -290,7 +293,9 @@ export class PersonFinder extends LitElement {
             this._cache.set(key, data);
         }
         this._results = data.users || [];
-        this._active = this._firstPickable();
+        // Nobody is highlighted until chosen with the arrows or mouse: picking can give access
+        // straight away (the group page), so Enter alone mustn't add whoever came first.
+        this._active = -1;
         if (!this._results.length) this._show(t('people.noMatches'));
         else this._show(data.hasMore ? t('people.moreMatches') : '');
     }
@@ -311,7 +316,8 @@ export class PersonFinder extends LitElement {
     }
 
     _pick(detail) {
-        this._query = '';
+        // An email with no account stays in the box, so a typo can be fixed.
+        if (detail.user) this._query = '';
         this._results = [];
         this._show('');
         this._open = false;

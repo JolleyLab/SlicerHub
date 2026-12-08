@@ -4,7 +4,8 @@
  * owner (Payload-owned case) contribute.
  */
 
-import { getUserCaseRoleMap, getKeycloakUser, kcDisplayName } from './keycloakAdmin.js';
+import { getUserCaseRoleMap, getKeycloakUser } from './keycloakAdmin.js';
+import { displayNameWithoutEmail } from './personName.js';
 import { getCaseRoleMapFromGroups } from './caseGroupAccess.js';
 import { getGroup } from './groupStore.js';
 
@@ -57,13 +58,14 @@ export async function listRecentActivityKC({
         depth: 1,
     });
 
-    // Resolve inviter display names from KC
-    const inviterSubs = [...new Set(inviteResult.docs.map(d => d.inviter_id).filter(Boolean))];
+    // Names from Keycloak, never the email (a username is an email here): everyone on the case
+    // sees this feed, not only platform admins.
     const nameMap = {};
-    await Promise.all(inviterSubs.map(async (sub) => {
-        const user = await getKeycloakUser(sub);
-        if (user) nameMap[sub] = kcDisplayName(user) || null;
+    const loadNames = (subs) => Promise.all([...new Set(subs.filter((s) => s && !(s in nameMap)))].map(async (sub) => {
+        const user = await getKeycloakUser(sub).catch(() => null);
+        nameMap[sub] = displayNameWithoutEmail(user) || null;
     }));
+    await loadNames(inviteResult.docs.flatMap((d) => [d.inviter_id, d.kind === 'existing' ? d.keycloak_user_id : null]));
 
     const groupNames = {};
     await Promise.all(
@@ -77,12 +79,15 @@ export async function listRecentActivityKC({
     const inviteEvents = inviteResult.docs.flatMap((invite) => {
         const caseId = String(invite.case?.id ?? invite.case);
         const caseTitle = invite.case?.title ?? null;
+        // As in the approval list: an existing account by name (it may have been found by name
+        // search); a signup invite by its email, which is the invite.
+        const accountName = invite.kind === 'existing' ? nameMap[invite.keycloak_user_id] : null;
         const base = {
             inviteId: String(invite.id),
             caseId,
             caseTitle,
-            inviteeEmail: invite.invitee_email,
-            inviteeName: invite.kind === 'group' ? groupNames[invite.group_id] : invite.invitee_email,
+            inviteeEmail: invite.kind === 'group' || accountName ? null : invite.invitee_email,
+            inviteeName: invite.kind === 'group' ? groupNames[invite.group_id] : (accountName || invite.invitee_email),
             proposedRole: invite.role,
         };
         if (!invite.createdAt) return [];
@@ -104,11 +109,7 @@ export async function listRecentActivityKC({
         limit: limit * 3,
         depth: 1,
     });
-    const commentAuthorSubs = [...new Set(commentResult.docs.map(d => d.author_id).filter(Boolean))];
-    await Promise.all(commentAuthorSubs.filter(s => !nameMap[s]).map(async (sub) => {
-        const user = await getKeycloakUser(sub);
-        if (user) nameMap[sub] = kcDisplayName(user) || null;
-    }));
+    await loadNames(commentResult.docs.map((d) => d.author_id));
     const commentEvents = commentResult.docs
         .filter(c => c.author_id !== kcSub) // skip own comments
         .flatMap((c) => {
@@ -135,11 +136,7 @@ export async function listRecentActivityKC({
         limit: limit * 3,
         depth: 1,
     });
-    const attachUploaderSubs = [...new Set(attachResult.docs.map(d => d.uploaded_by).filter(Boolean))];
-    await Promise.all(attachUploaderSubs.filter(s => !nameMap[s]).map(async (sub) => {
-        const user = await getKeycloakUser(sub);
-        if (user) nameMap[sub] = kcDisplayName(user) || null;
-    }));
+    await loadNames(attachResult.docs.map((d) => d.uploaded_by));
     const attachmentEvents = attachResult.docs.flatMap((a) => {
         if (!a.createdAt) return [];
         const caseId = String(a.case?.id ?? a.case);

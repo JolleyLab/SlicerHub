@@ -185,13 +185,25 @@ export async function findUsersByNamePart(part, max = 50, { exact = false } = {}
     const q = encodeURIComponent(part);
     const pages = await Promise.all(['firstName', 'lastName'].map((field) =>
         keycloakGet(`/users?${field}=${q}&enabled=true&max=${max}${exact ? '&exact=true' : ''}`)));
+    return { users: peopleFromPages(pages), truncated: pages.some((p) => Array.isArray(p) && p.length >= max) };
+}
+
+/** Enabled users whose first name contains `first` and last name contains `last` (any case). */
+export async function findUsersByFirstAndLast(first, last, max = 50) {
+    const page = await keycloakGet(
+        `/users?firstName=${encodeURIComponent(first)}&lastName=${encodeURIComponent(last)}&enabled=true&max=${max}`);
+    return peopleFromPages([page]);
+}
+
+/** Shaped users from Keycloak result pages, once each, without service accounts. */
+function peopleFromPages(pages) {
     const byId = new Map();
     for (const page of pages) {
         for (const u of Array.isArray(page) ? page : []) {
             if (u?.id && !String(u.username || '').startsWith('service-account-')) byId.set(u.id, shapeUser(u));
         }
     }
-    return { users: [...byId.values()], truncated: pages.some((p) => Array.isArray(p) && p.length >= max) };
+    return [...byId.values()];
 }
 
 /**

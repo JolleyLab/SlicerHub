@@ -10,16 +10,19 @@ import { mock } from 'node:test';
 mock.module('../../../backend/src/middleware/authMiddleware.js', {
     namedExports: { authenticateToken: (req, res, next) => next() }
 });
+// Payload only answers the "find me by name" opt-out check (nobody opted out) here.
+const payloadStub = { find: async () => ({ docs: [], totalDocs: 0 }), findByID: async () => ({}) };
 mock.module('../../../backend/src/payload/index.js', {
-    namedExports: { getPayloadClient: () => null }
+    namedExports: { getPayloadClient: () => payloadStub }
 });
 const kcUsers = {}; // sub -> { id, firstName, lastName, roles }
 mock.module('../../../backend/src/services/keycloakAdmin.js', {
     namedExports: {
-        findUserByEmail: async () => null,
+        findUserByEmail: async (email) => Object.values(kcUsers).find((u) => u.email === email) || null,
         getKeycloakUser: async (sub) => kcUsers[sub] || null,
         kcDisplayName: () => '',
         findUsersByNamePart: async () => ({ users: [], truncated: false }),
+        findUsersByFirstAndLast: async () => [],
         getUserAccountState: async (sub) => (kcUsers[sub]
             ? { exists: true, enabled: true, realmRoles: kcUsers[sub].roles, notBefore: 0 }
             : { exists: false, enabled: false, realmRoles: [], notBefore: 0 }),
@@ -78,6 +81,7 @@ function dispatch(app, method, path, { user, body } = {}) {
         const res = {
             _status: 200,
             status(code) { this._status = code; return this; },
+            set() { return this; },
             json(b) { resolve({ status: this._status, body: b }); }
         };
         let i = 0;
@@ -178,4 +182,29 @@ test('group member lists show emails only to platform admins and to each person 
     const asAdmin = await dispatch(app, 'GET', '/api/admin/groups/own', { user: ORG_ADMIN });
     const bob = asAdmin.body.data.members.find((m) => m.kcSub === 'kc-bob');
     assert.equal(bob.email, 'bob@example.org');
+});
+
+test('someone found by email can be added even before their account is approved, as before', async () => {
+    kcUsers['kc-invited'] = { id: 'kc-invited', email: 'invited@x.org', firstName: 'Ivy', lastName: 'Invited', roles: [] };
+    const byEmail = await dispatch(app, 'POST', '/api/my-groups/own/members', { user: MALLORY, body: { email: 'invited@x.org' } });
+    assert.equal(byEmail.status, 201);
+    assert.deepEqual(store.calls.add, [{ groupId: 'own', kcSub: 'kc-invited' }]);
+});
+
+test('adds by email are limited per person; adds by account id (found by name) are not', async () => {
+    kcUsers['kc-found'] = { id: 'kc-found', firstName: 'Fran', lastName: 'Found', email: 'found@x.org', roles: ['app-user'] };
+    const manager = { id: 'u-lim', role: 'org-admin', keycloakSub: 'kc-group-limit' };
+    for (let i = 0; i < 10; i++) {
+        const ok = await dispatch(app, 'POST', '/api/admin/groups/own/members', { user: manager, body: { email: 'found@x.org' } });
+        assert.equal(ok.status, 201);
+    }
+    const byId = await dispatch(app, 'POST', '/api/admin/groups/own/members', { user: manager, body: { userId: 'kc-found' } });
+    assert.equal(byId.status, 201);
+    const warn = mock.method(console, 'warn', () => {});
+    try {
+        const limited = await dispatch(app, 'POST', '/api/admin/groups/own/members', { user: manager, body: { email: 'found@x.org' } });
+        assert.equal(limited.error.statusCode, 429);
+    } finally {
+        warn.mock.restore();
+    }
 });

@@ -13,11 +13,16 @@ export default {
     },
     rate_limit: {
         generic: 'Too many requests',
-        user_lookup: 'Too many searches. Please wait a moment and try again.'
+        user_lookup: 'Too many searches. Please wait a moment and try again.',
+        user_add: 'Too many people added by email. Please wait a moment and try again.'
     },
     user_lookup: {
         name_too_short: 'Enter at least 3 letters of a name.',
-        not_found: 'That person could not be found.'
+        not_found: 'That person could not be found.',
+        invite_pending: 'That person already has a pending invite.',
+        email_required: 'Enter a valid full email address.',
+        no_account: 'No account uses that email address.',
+        unnamed_member: 'Unnamed member'
     },
     auth: {
         access_token_required: 'Access token required',
