@@ -673,7 +673,7 @@ test('only platform admins (and each person themselves) see emails in the member
     assert.equal(self.email, 'collab@x.org'); // their own
     assert.equal('email' in noName, false);
     assert.equal('username' in noName, false);
-    assert.equal(noName.displayName, 'Unnamed member'); // not the email it used to fall back to
+    assert.equal(noName.displayName, ''); // not the email it used to fall back to; the client labels it
     assert.equal('email' in asCollab.body.owner, false);
     assert.equal(asCollab.body.owner.displayName, 'Ada Lovelace');
 
@@ -691,7 +691,7 @@ test('a case admin sees the email of a member with no name yet (an invitee); col
     const asCollab = await call('GET', '/api/cases/1/collaborators', { user: COLLAB_USER });
     const unnamed = asCollab.body.collaborators.find((c) => c.id === 'kc-new');
     assert.equal('email' in unnamed, false);
-    assert.equal(unnamed.displayName, 'Unnamed member');
+    assert.equal(unnamed.displayName, '');
 });
 
 test('saving the people list returns it without other people\'s emails, as GET does', async () => {
@@ -1084,39 +1084,37 @@ test('rejecting a pending_approval invite does not touch Keycloak group membersh
 // PUT /api/cases/:id/collaborators (bulk reconcile)
 // --------------------------------------------------------------------------
 
-test('bulk update adds new collaborators, changes roles, and removes ones no longer listed', async () => {
+test('bulk update changes roles and removes ones no longer listed', async () => {
     payloadClient = fakePayload({ cases: [makeCase()] });
     kc.collaborators = [
         { id: 'kc-keep-same-role', role: 'collaborator' },
         { id: 'kc-change-role', role: 'read_only' },
         { id: 'kc-remove-me', role: 'collaborator' }
     ];
-    kc.usersBySub['kc-new-person'] = { id: 'kc-new-person', firstName: 'New', lastName: 'Person' };
     const res = await call('PUT', '/api/cases/1/collaborators', {
         user: ADMIN_USER,
         body: { collaborators: [
             { id: 'kc-keep-same-role', role: 'collaborator' },
-            { id: 'kc-change-role', role: 'admin' },
-            { id: 'kc-new-person', role: 'collaborator' }
+            { id: 'kc-change-role', role: 'admin' }
         ] }
     });
     assert.equal(res.status, 200);
     assert.deepEqual(kc.calls.removeUserFromAllCaseGroups.map((c) => c.userId), ['kc-remove-me']);
-    const added = kc.calls.addUserToCaseGroup.map((c) => c.userId).sort();
-    assert.deepEqual(added, ['kc-change-role', 'kc-new-person']);
+    assert.deepEqual(kc.calls.addUserToCaseGroup.map((c) => c.userId), ['kc-change-role']);
     // Unchanged role must not trigger a redundant group write.
     assert.ok(!kc.calls.addUserToCaseGroup.some((c) => c.userId === 'kc-keep-same-role'));
 });
 
-test('saving the people list cannot add someone who opted out of name search, or an unknown account', async () => {
+test('saving the people list adds no one (adds go through invites): a newcomer means the list is out of date', async () => {
     payloadClient = fakePayload({ cases: [makeCase()], 'user-preferences': [{ id: 1, keycloak_sub: 'kc-hidden', findable_by_name: false }] });
     kc.collaborators = [{ id: 'kc-keep', role: 'collaborator' }];
     kc.usersBySub['kc-hidden'] = { id: 'kc-hidden', firstName: 'Hidden', lastName: 'Person' };
-    for (const id of ['kc-hidden', 'kc-nobody']) {
+    kc.usersBySub['kc-removed'] = { id: 'kc-removed', firstName: 'Findable', lastName: 'Person' };
+    for (const id of ['kc-hidden', 'kc-nobody', 'kc-removed']) {
         const res = await call('PUT', '/api/cases/1/collaborators', {
             user: ADMIN_USER, body: { collaborators: [{ id: 'kc-keep', role: 'admin' }, { id, role: 'collaborator' }] },
         });
-        assert.equal(res.error.statusCode, 404, id);
+        assert.equal(res.error.statusCode, 409, id); // the dialog's list is out of date
     }
     // Nothing was half applied: kc-keep's role change didn't happen either.
     assert.deepEqual(kc.calls.addUserToCaseGroup, []);
@@ -1274,4 +1272,100 @@ test('saving keeps a site_admin marker as it is, never lets one be chosen, and r
     assert.equal(res.status, 200);
     assert.deepEqual(kc.calls.addUserToCaseGroup, [{ userId: 'kc-former', caseId: '1', role: 'read_only' }]);
     assert.deepEqual(kc.calls.removeUserFromAllCaseGroups, []);
+});
+
+// --------------------------------------------------------------------------
+// Sweeps: the two privacy rules, checked across every route rather than one at a time
+// (notes/user-search-design.md). A route added later that returns people, or adds them by id,
+// belongs in these lists.
+// --------------------------------------------------------------------------
+
+const SECRET = '@secret.example';
+const person = (sub, firstName, lastName) =>
+    ({ id: sub, firstName, lastName, email: `${sub}${SECRET}`, username: `${sub}${SECRET}` });
+
+/** One case with an owner, collaborators, a linked group, a pending invite and a searchable directory. */
+function peopleEverywhere() {
+    const people = [
+        person('kc-admin', 'Ada', 'Owner'), person('kc-collab', 'Cy', 'Collab'), person('kc-bea', 'Bea', 'Member'),
+        person('kc-gm', 'Gil', 'Grouped'), person('kc-dan', 'Dan', 'Invited'), person('kc-eve', 'Eve', 'Newcomer'),
+    ];
+    for (const p of people) {
+        kc.usersBySub[p.id] = p;
+        kc.usersByEmail[p.email] = p;
+    }
+    kc.directory = people;
+    kc.collaborators = [
+        { ...kc.usersBySub['kc-collab'], displayName: 'Cy Collab', role: 'collaborator' },
+        { ...kc.usersBySub['kc-bea'], displayName: 'Bea Member', role: 'read_only' },
+    ];
+    groups.g1 = { id: 'g1', name: 'Team', members: [{ kcSub: 'kc-gm' }] };
+    groups.g2 = { id: 'g2', name: 'Other team', members: [{ kcSub: 'kc-eve' }] };
+    groupAccess.byCase['1'] = [{ groupId: 'g1', role: 'read_only' }];
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+    payloadClient = fakePayload({
+        cases: [makeCase()],
+        'case-invites': [{
+            id: 1, case: '1', status: 'pending_approval', kind: 'existing', keycloak_user_id: 'kc-dan',
+            invitee_email: `kc-dan${SECRET}`, role: 'read_only', inviter_id: 'kc-collab',
+        }],
+    });
+}
+
+/** No email in the response except the viewer's own. */
+function assertNoOtherEmails(res, viewer, label) {
+    assert.ok(!res.error, `${label}: ${res.error?.message}`);
+    const found = JSON.stringify(res.body).match(/[\w.-]+@secret\.example/g) || [];
+    assert.deepEqual(found.filter((e) => e !== `${viewer.keycloakSub}${SECRET}`), [], label);
+}
+
+test('sweep: no case route shows a non-platform-admin anyone else\'s email', async () => {
+    // [label, viewer, method, path, options]: every case route that returns people.
+    const routes = [
+        ['collaborators (collaborator)', COLLAB_USER, 'GET', '/api/cases/1/collaborators'],
+        ['collaborators (case admin)', ADMIN_USER, 'GET', '/api/cases/1/collaborators'],
+        ['invites (collaborator)', COLLAB_USER, 'GET', '/api/cases/1/invites'],
+        ['invites (case admin)', ADMIN_USER, 'GET', '/api/cases/1/invites'],
+        ['pending approval (case admin)', ADMIN_USER, 'GET', '/api/cases/invites/pending-approval'],
+        ['name search', COLLAB_USER, 'GET', '/api/cases/search-users', { query: { name: 'eve' } }],
+        ['invite by id (collaborator)', COLLAB_USER, 'POST', '/api/cases/1/invites', { body: { userId: 'kc-eve' } }],
+        ['invite by id (case admin)', ADMIN_USER, 'POST', '/api/cases/1/invites', { body: { userId: 'kc-eve', role: 'read_only' } }],
+        ['save people list', ADMIN_USER, 'PUT', '/api/cases/1/collaborators', { body: { collaborators: [
+            { id: 'kc-collab', role: 'collaborator' }, { id: 'kc-bea', role: 'read_only' }, { id: 'group:g1', role: 'read_only' },
+        ] } }],
+        ['add group (case admin)', ADMIN_USER, 'POST', '/api/cases/1/group-invites', { body: { groupId: 'g2', role: 'read_only' } }],
+        ['approve invite (case admin)', ADMIN_USER, 'POST', '/api/cases/1/invites/1/approve'],
+    ];
+    for (const [label, viewer, method, path, options = {}] of routes) {
+        peopleEverywhere();
+        assertNoOtherEmails(await call(method, path, { user: viewer, ...options }), viewer, label);
+    }
+});
+
+test('sweep: no case route adds someone by id who name search could not have returned', async () => {
+    const cannotBeAdded = {
+        'opted out of name search': (id) => {
+            payloadClient.rows['user-preferences'] = [{ id: 1, keycloak_sub: id, findable_by_name: false }];
+        },
+        'awaiting approval': (id) => { kc.accountStates[id] = { exists: true, enabled: true, realmRoles: [], notBefore: 0 }; },
+        'disabled': (id) => { kc.accountStates[id] = { exists: true, enabled: false, realmRoles: ['app-user'], notBefore: 0 }; },
+        'unknown': () => {},
+    };
+    for (const [why, setUp] of Object.entries(cannotBeAdded)) {
+        const id = why === 'unknown' ? 'kc-nobody' : 'kc-eve';
+        const attempts = [
+            ['invite (collaborator)', COLLAB_USER, 'POST', '/api/cases/1/invites', { userId: id }],
+            ['invite (case admin)', ADMIN_USER, 'POST', '/api/cases/1/invites', { userId: id, role: 'read_only' }],
+            ['save people list', ADMIN_USER, 'PUT', '/api/cases/1/collaborators', { collaborators: [{ id, role: 'read_only' }] }],
+        ];
+        for (const [label, viewer, method, path, body] of attempts) {
+            peopleEverywhere();
+            kc.accountStates = {};
+            setUp(id);
+            const res = await call(method, path, { user: viewer, body });
+            assert.equal(res.error?.statusCode, method === 'PUT' ? 409 : 404, `${label}, ${why}`); // PUT: the list is out of date
+            assert.deepEqual(kc.calls.addUserToCaseGroup.filter((c) => c.userId === id), [], `${label}, ${why}`);
+            assert.equal(payloadClient.rows['case-invites'].filter((r) => r.keycloak_user_id === id).length, 0, `${label}, ${why}`);
+        }
+    }
 });

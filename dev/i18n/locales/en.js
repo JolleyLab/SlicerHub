@@ -206,7 +206,8 @@ export default {
             commentTitle: '{actor} commented on {case}',
             attachmentTitle: '{actor} uploaded a file to {case}',
             you: 'You',
-            someone: 'Someone'
+            someone: 'Someone',
+            someoneLower: 'someone'
         },
         invite: {
             untitledCase: 'Untitled case',
@@ -305,7 +306,7 @@ avatarUpload: 'Upload photo',
         notifications: 'Notifications',
         notificationsHint: 'Choose which emails you receive.',
         findableByName: 'Allow others to find you by name',
-        findableByNameHint: 'Lets people adding collaborators find you by name (they see your photo and email domain) and shows your name when your group is added to a case. When off, others need your exact email address. Administrators can always find you.',
+        findableByNameHint: 'Lets people adding collaborators find you by name (they see your photo and email domain) and shows your name when your group is added to a case. When off, others need your exact email address. Site and organization administrators can always find you.',
         notifyRegistrationApproval: 'New registration requests',
         notifyRegistrationApprovalHint: 'Receive an email when someone requests access and is waiting for approval.',
         appearance: 'Appearance',

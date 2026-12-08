@@ -4,6 +4,8 @@ import './person-chip.js';
 
 const SEARCH_DELAY_MS = 300;
 const MIN_LETTERS = 3;
+// A press starts on pointerdown; it can end without a pointerup (context menu, drag).
+const PRESS_EVENTS = ['pointerdown', 'pointerup', 'pointercancel', 'contextmenu', 'dragend'];
 
 const isEmail = (text) => text.includes('@');
 const letterCount = (text) => text.replace(/[^\p{L}]/gu, '').length;
@@ -172,12 +174,36 @@ export class PersonFinder extends LitElement {
         this._timer = null;
         this._seq = 0;
         this._cache = new Map();
+        this._pressing = false;
+        this._trackPress = (event) => { this._pressing = event.type === 'pointerdown'; };
         this.reset();
+    }
+
+    connectedCallback() {
+        super.connectedCallback();
+        for (const type of PRESS_EVENTS) window.addEventListener(type, this._trackPress, true);
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
         clearTimeout(this._timer);
+        for (const type of PRESS_EVENTS) window.removeEventListener(type, this._trackPress, true);
+    }
+
+    /**
+     * The list sits in the page flow, so closing it moves whatever is below. Pressing a button
+     * there (e.g. the dialog's Cancel) blurs the input on press: closing at once would move the
+     * button before the release and swallow the click. Close when the press ends instead.
+     */
+    _onBlur() {
+        if (!this._pressing) return this._close();
+        const done = () => {
+            window.removeEventListener('pointerup', done, true);
+            window.removeEventListener('pointercancel', done, true);
+            this._close();
+        };
+        window.addEventListener('pointerup', done, true);
+        window.addEventListener('pointercancel', done, true);
     }
 
     reset() {
@@ -248,10 +274,14 @@ export class PersonFinder extends LitElement {
         else if (event.key === 'Escape' && this._panelVisible(options)) {
             event.preventDefault();
             event.stopPropagation(); // close the list, not the dialog around it
-            this._open = false;
+            this._close();
         } else if (event.key === 'Enter') {
             event.preventDefault();
-            const option = options[this._active];
+            // Only a row the user can see highlighted: never one left over from a closed list.
+            // A lone "Add by email" row needs no highlight: it's exactly what was typed.
+            const visible = this._panelVisible(options);
+            const lone = options.length === 1 && options[0].email ? options[0] : null;
+            const option = visible ? (options[this._active] || lone) : null;
             if (option && !option.disabled) this._choose(option);
             else if (!options.length && longEnough(this._query.trim())) {
                 clearTimeout(this._timer);
@@ -262,8 +292,14 @@ export class PersonFinder extends LitElement {
 
     _choose(option) {
         if (this.disabled || option.disabled) return;
-        if (option.email) this._lookupEmail(option.email);
+        // One email lookup at a time: repeats would spend the strict per-user email budget.
+        if (option.email) { if (!this._busy) this._lookupEmail(option.email); }
         else this._pick({ user: option.user });
+    }
+
+    _close() {
+        this._open = false;
+        this._active = -1;
     }
 
     /** Runs `request` unless a newer keystroke has superseded it; 429s say when to retry. */
@@ -328,8 +364,7 @@ export class PersonFinder extends LitElement {
         if (detail.user) this._query = '';
         this._results = [];
         this._show('');
-        this._open = false;
-        this._active = -1;
+        this._close();
         this.dispatchEvent(new CustomEvent('person-picked', { detail, bubbles: true, composed: true }));
     }
 
@@ -376,14 +411,15 @@ export class PersonFinder extends LitElement {
                         @input=${(e) => this._onInput(e)}
                         @keydown=${(e) => this._onKeyDown(e)}
                         @focus=${() => { this._open = true; }}
-                        @blur=${() => { this._open = false; }}
+                        @blur=${() => this._onBlur()}
                     />
                     ${this._busy ? html`<span class="spinner" aria-hidden="true"></span>` : ''}
                 </div>
                 ${open ? html`
                     <div class="panel">
                         ${options.length ? html`
-                            <ul id="finder-options" role="listbox" aria-label=${t('people.searchResults')}>
+                            <ul id="finder-options" role="listbox" aria-label=${t('people.searchResults')}
+                                @mouseleave=${() => { this._active = -1; }}>
                                 ${options.map((o, i) => this._renderOption(o, i))}
                             </ul>` : ''}
                         ${this._message ? html`<p class="note ${this._isError ? 'error' : ''}" aria-hidden="true">${this._message}</p>` : ''}

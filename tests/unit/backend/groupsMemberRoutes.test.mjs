@@ -11,7 +11,16 @@ mock.module('../../../backend/src/middleware/authMiddleware.js', {
     namedExports: { authenticateToken: (req, res, next) => next() }
 });
 // Payload only answers the "find me by name" opt-out check (nobody opted out) here.
-const payloadStub = { find: async () => ({ docs: [], totalDocs: 0 }), findByID: async () => ({}) };
+const optedOut = new Set(); // subs with findable_by_name: false
+const payloadStub = {
+    find: async ({ collection, where }) => {
+        if (collection !== 'user-preferences') return { docs: [], totalDocs: 0 };
+        const asked = where.and.find((c) => c.keycloak_sub).keycloak_sub.in;
+        const docs = asked.filter((sub) => optedOut.has(sub)).map((sub) => ({ keycloak_sub: sub, findable_by_name: false }));
+        return { docs, totalDocs: docs.length };
+    },
+    findByID: async () => ({}),
+};
 mock.module('../../../backend/src/payload/index.js', {
     namedExports: { getPayloadClient: () => payloadStub }
 });
@@ -110,6 +119,7 @@ test.beforeEach(() => {
         11: { id: '11', groupId: 'own', kcSub: 'kc-bob', canManageGroup: false }
     };
     store.calls = { update: [], remove: [], add: [] };
+    optedOut.clear();
 });
 
 test('a manager cannot promote a membership that belongs to another group', async () => {
@@ -206,5 +216,45 @@ test('adds by email are limited per person; adds by account id (found by name) a
         assert.equal(limited.error.statusCode, 429);
     } finally {
         warn.mock.restore();
+    }
+});
+
+// --------------------------------------------------------------------------
+// Sweeps: the two privacy rules across every group route (notes/user-search-design.md).
+// A route added later that returns people, or adds them by id, belongs in these lists.
+// --------------------------------------------------------------------------
+
+const withEmail = (sub, firstName) => ({ id: sub, firstName, lastName: 'Test', email: `${sub}@secret.example`, username: `${sub}@secret.example`, roles: ['app-user'] });
+
+test('sweep: no group route shows a member the email of anyone else', async () => {
+    for (const [sub, name] of [['kc-mallory', 'Mallory'], ['kc-bob', 'Bob'], ['kc-alice', 'Alice'], ['kc-new', 'Nina']]) {
+        kcUsers[sub] = withEmail(sub, name);
+    }
+    const routes = [
+        ['members', 'GET', '/api/my-groups/own/members'],
+        ['group detail', 'GET', '/api/my-groups/own'],
+        ['add by id', 'POST', '/api/my-groups/own/members', { userId: 'kc-new' }],
+        ['change permission', 'PATCH', '/api/my-groups/own/members/11', { canManageGroup: true }],
+    ];
+    for (const [label, method, path, body] of routes) {
+        const res = await dispatch(app, method, path, { user: MALLORY, body });
+        assert.ok(!res.error, `${label}: ${res.error?.message}`);
+        const found = JSON.stringify(res.body).match(/[\w.-]+@secret\.example/g) || [];
+        assert.deepEqual(found.filter((e) => e !== 'kc-mallory@secret.example'), [], label);
+    }
+});
+
+test('sweep: no group route lets a member add someone by id who name search could not have returned', async () => {
+    const cannotBeAdded = {
+        'opted out of name search': (sub) => { kcUsers[sub] = withEmail(sub, 'Hidden'); optedOut.add(sub); },
+        'awaiting approval': (sub) => { kcUsers[sub] = { ...withEmail(sub, 'Waiting'), roles: [] }; },
+        'unknown': () => {},
+    };
+    for (const [why, setUp] of Object.entries(cannotBeAdded)) {
+        const sub = `kc-sweep-${why.replace(/\W+/g, '-')}`;
+        setUp(sub);
+        const res = await dispatch(app, 'POST', '/api/my-groups/own/members', { user: MALLORY, body: { userId: sub } });
+        assert.equal(res.error?.statusCode, 404, why);
+        assert.deepEqual(store.calls.add.filter((c) => c.kcSub === sub), [], why);
     }
 });

@@ -6,7 +6,6 @@
 
 import { getUserCaseRoleMap, getKeycloakUser } from './keycloakAdmin.js';
 import { displayNameWithoutEmail } from './personPrivacy.js';
-import { msg } from '../i18n/index.js';
 import { getCaseRoleMapFromGroups } from './caseGroupAccess.js';
 import { getGroup } from './groupStore.js';
 
@@ -98,7 +97,7 @@ export async function listRecentActivityKC({
             inviteeEmail: invite.kind === 'group' || accountName || !seesEmail ? null : invite.invitee_email,
             inviteeName: invite.kind === 'group'
                 ? groupNames[invite.group_id]
-                : (accountName || (seesEmail ? invite.invitee_email : msg('user_lookup.someone_new'))),
+                : (accountName || (seesEmail ? invite.invitee_email : null)), // null: the client says "someone"
             proposedRole: invite.role,
         };
         if (!invite.createdAt) return [];

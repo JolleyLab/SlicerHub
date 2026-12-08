@@ -134,7 +134,7 @@ function makeGroupMemberDescriber(req) {
                 return { id: m.kcSub, displayName: kcUser ? kcDisplayName(kcUser) : m.kcSub, email: kcUser?.email || '' };
             }
             // Names only (preferred, then full): never the email or username (the username is the email).
-            return { id: m.kcSub, displayName: displayNameWithoutEmail(kcUser) || msg('user_lookup.unnamed_member') };
+            return { id: m.kcSub, displayName: displayNameWithoutEmail(kcUser) }; // '' when unnamed: the client labels it
         }));
         return { members, hiddenCount: all.length - visible.length };
     };
@@ -198,7 +198,9 @@ export default function caseCollaboratorsRoutes(app) {
     /**
      * Find people by the start of their first or last name (people dialog). Leaves out people
      * who turned off "Allow others to find you by name" (platform admins still find them),
-     * and returns nothing past 5 matches. Results carry no email. The term isn't logged.
+     * and returns nothing past 5 matches. Results carry no email. The term stays out of the
+     * access log (log_format path_only in nginx/default.conf); nginx's error log can still show
+     * it if the request itself fails (e.g. backend down).
      */
     app.get('/api/cases/search-users', ...auth, ...nameSearchLimits, asyncHandler(async (req, res) => {
         const result = await searchUsersByName(req.query.name, { includeUnfindable: isPlatformAdmin(req) });
@@ -747,15 +749,13 @@ export default function caseCollaboratorsRoutes(app) {
             }
         }
 
-        // People not on the case yet pass the same check as adding by id (findPersonToAdd):
-        // otherwise any id (someone opted out of name search, an unapproved or unknown account)
-        // could be added here. Checked before anything changes, so nothing is half applied.
-        const includeUnfindable = isPlatformAdmin(req);
-        for (const entry of userEntries) {
-            if (currentUsers.some((c) => c.id === entry.id)) continue;
-            if (!(await findPersonToAdd({ userId: entry.id }, { includeUnfindable }))) {
-                throw new NotFoundError(msg('user_lookup.not_found'), null, 'user_lookup.not_found');
-            }
+        // Saving only changes roles and removes people: the dialog adds them through the invite
+        // route (with its approval and find-by-name checks). Someone not on the case means the
+        // dialog's list is out of date (they were removed meanwhile) or the request was made up;
+        // either way, adding them here would bypass those checks or undo the removal. Checked
+        // before anything changes, so nothing is half applied.
+        if (userEntries.some((entry) => !currentUsers.some((c) => c.id === entry.id))) {
+            throw new ConflictError(msg('user_lookup.list_changed'), 'LIST_CHANGED', 'user_lookup.list_changed');
         }
 
         // Groups must exist before we link them to the case

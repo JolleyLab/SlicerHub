@@ -6,6 +6,7 @@ import { ICON_TRASH } from '../utils/icons.js';
 import '../components/person-chip.js';
 import '../components/person-finder.js';
 import { t } from '../i18n/index.js';
+import { memberNames } from '../utils/memberNames.js';
 import '../components/page-layout-template.js';
 import {
     getMyGroups,
@@ -563,11 +564,12 @@ export class AdminGroupsPage extends LitElement {
 
     _renderMembersTab(canManage) {
         const members = this._selectedGroup.members || [];
+        const names = memberNames(members, (m) => m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' '));
         return html`
             ${members.length > 0 ? html`
                 <ul class="member-list">
-                    ${members.map(m => {
-                        const name = m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' ');
+                    ${members.map((m, i) => {
+                        const name = names[i];
                         return html`
                         <li class="member-row">
                             <person-chip

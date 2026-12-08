@@ -23,7 +23,7 @@ export default {
         email_required: 'Enter a valid full email address.',
         no_account: 'No account uses that email address.',
         unnamed_member: 'Unnamed member',
-        someone_new: 'someone new'
+        list_changed: 'The people on this case changed while the list was open. Close it and open it again to see the current list.'
     },
     auth: {
         access_token_required: 'Access token required',

@@ -136,7 +136,7 @@ test("an invite to an existing account names the person, not their email; a sign
     assert.equal(existing.inviteeName, 'Anna Lee');
     assert.equal(existing.inviteeEmail, null);
     // A collaborator who didn't send it: no email.
-    assert.equal(signup.inviteeName, 'someone new');
+    assert.equal(signup.inviteeName, null); // the client says "someone"
     assert.equal(signup.inviteeEmail, null);
 
     // The case's admin, and a platform admin, see the email they also see in the invite lists.

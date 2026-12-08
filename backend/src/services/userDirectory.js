@@ -16,7 +16,6 @@ import { getPayloadClient } from '../payload/index.js';
 import { findUsersByNamePart, findUsersByFirstAndLast, getUserAccountState, getKeycloakUser, findUserByEmail } from './keycloakAdmin.js';
 import { hasAppAccess } from '../auth/providers/keycloak.js';
 import { avatarUrlFor } from './avatars.js';
-import { msg } from '../i18n/index.js';
 import { displayNameWithoutEmail, isPlatformAdmin } from './personPrivacy.js';
 
 export { displayNameWithoutEmail, isPlatformAdmin };
@@ -148,11 +147,12 @@ export async function searchUsersByName(raw, { includeUnfindable = false } = {})
 /**
  * A person as shown to someone who isn't a platform admin: name and picture, without the email
  * or username (the username is the email here). Someone with no name yet (usually an invitee
- * who hasn't set up their account) is an "Unnamed member".
+ * who hasn't set up their account) gets an empty displayName: the client labels them
+ * ("Unknown user 1", "Unknown user 2"…) so several can be told apart.
  */
 export function withoutContactDetails(person) {
     const { email, username, ...rest } = person;
-    return { ...rest, displayName: displayNameWithoutEmail(person) || msg('user_lookup.unnamed_member') };
+    return { ...rest, displayName: displayNameWithoutEmail(person) };
 }
 
 /**
