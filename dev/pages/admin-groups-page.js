@@ -570,6 +570,7 @@ export class AdminGroupsPage extends LitElement {
                                 .avatarUrl=${m.avatarUrl || ''}
                                 .name=${m.displayName || [m.firstName, m.lastName].filter(Boolean).join(' ')}
                                 .secondaryLine=${m.email || ''}
+                                .colorKey=${m.kcSub}
                             ></person-chip>
                             ${canManage ? html`
                                 <div class="member-perms">

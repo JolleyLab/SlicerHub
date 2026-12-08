@@ -68,11 +68,13 @@ mock.module('../../../backend/src/services/keycloakAdmin.js', {
         isSiteAdminAccount: async (sub) => kc.siteAdmins.has(sub),
         getUserCaseRole: async (sub, caseId) => kc.userCaseRole[`${sub}:${caseId}`] ?? null,
         getUsersWithRealmRole: async (role) => kc.realmRoleUsers[role] || [],
-        // Keycloak's firstName/lastName filters: anywhere in the name, any case; never email.
-        findUsersByNamePart: async (part, max) => {
-            kc.namePartCalls.push(part);
+        // Keycloak's firstName/lastName filters: anywhere in the name (or the whole name, with
+        // exact), any case; never email.
+        findUsersByNamePart: async (part, max, { exact = false } = {}) => {
+            kc.namePartCalls.push(exact ? `exact:${part}` : part);
             const p = part.toLowerCase();
-            const users = kc.directory.filter((u) => [u.firstName, u.lastName].some((n) => (n || '').toLowerCase().includes(p)));
+            const hit = (n) => (exact ? (n || '').toLowerCase() === p : (n || '').toLowerCase().includes(p));
+            const users = kc.directory.filter((u) => [u.firstName, u.lastName].some(hit));
             return { users: users.slice(0, max).map((u) => ({ preferredName: '', ...u })), truncated: users.length >= max };
         },
         getUserAccountState: async (sub) => kc.accountStates[sub] ?? { exists: true, enabled: true, realmRoles: ['app-user'], notBefore: 0 },
@@ -311,18 +313,18 @@ const searchAs = (name, role = 'user') => call('GET', '/api/cases/search-users',
     user: { id: ++searcherId, role, keycloakSub: `kc-searcher-${searcherId}` }, query: { name },
 });
 
-test('name search matches the start of a first or last name, never the middle, and returns no email', async () => {
+test('name search matches the start of a first or last name, never the middle, and returns only the email domain', async () => {
     payloadClient = fakePayload();
     kc.directory = [
         { id: 'kc-anna', firstName: 'Anna', lastName: 'Lee', email: 'anna@x.org' },
         { id: 'kc-joanne', firstName: 'Joanne', lastName: 'Smith', email: 'joanne@x.org' },
-        { id: 'kc-kim', firstName: 'Kim', lastName: 'Annis', preferredName: 'Dr. Kim Annis', email: 'kim@x.org' },
+        { id: 'kc-kim', firstName: 'Kim', lastName: 'Annis', preferredName: 'Dr. Kim Annis', email: 'kim@Uni.EDU' },
     ];
     const res = await searchAs('ann');
-    assert.equal(res.body.tooMany, false);
+    assert.equal(res.body.hasMore, false);
     assert.deepEqual(res.body.users, [
-        { id: 'kc-anna', name: 'Anna Lee', preferredName: null, avatarUrl: null },
-        { id: 'kc-kim', name: 'Kim Annis', preferredName: 'Dr. Kim Annis', avatarUrl: null },
+        { id: 'kc-anna', name: 'Anna Lee', preferredName: null, domain: 'x.org', avatarUrl: null },
+        { id: 'kc-kim', name: 'Kim Annis', preferredName: 'Dr. Kim Annis', domain: 'uni.edu', avatarUrl: null },
     ]);
 });
 
@@ -367,16 +369,61 @@ test('disabled accounts and registrations awaiting approval are never found, eve
     assert.deepEqual((await searchAs('casey', 'admin')).body.users.map((u) => u.id), ['kc-ok']);
 });
 
-test('more than 5 matches returns none, counted after hidden people are removed', async () => {
+test('more than 5 matches shows the best 5 and says more match, counted after hidden people are removed', async () => {
     payloadClient = fakePayload({ 'user-preferences': [{ id: 1, keycloak_sub: 'kc-lee-5', findable_by_name: false }] });
     kc.directory = Array.from({ length: 6 }, (_, i) => ({ id: `kc-lee-${i}`, firstName: `Name${i}`, lastName: 'Leeson' }));
-    // 6 match, one opted out: 5 is not "too many", so nothing hints at the hidden sixth.
+    // 6 match, one opted out: exactly 5 left, so nothing hints at the hidden sixth.
     const five = await searchAs('lees');
-    assert.equal(five.body.tooMany, false);
+    assert.equal(five.body.hasMore, false);
     assert.equal(five.body.users.length, 5);
-    // An admin sees all 6, which is too many.
+    // An admin can see all 6: the first 5, and more match.
     const admin = await searchAs('lees', 'admin');
-    assert.deepEqual(admin.body, { users: [], tooMany: true });
+    assert.equal(admin.body.hasMore, true);
+    assert.deepEqual(admin.body.users.map((u) => u.id), ['kc-lee-0', 'kc-lee-1', 'kc-lee-2', 'kc-lee-3', 'kc-lee-4']);
+});
+
+test('whole-name matches come first, then alphabetical', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        { id: 'kc-adam-leeson', firstName: 'Adam', lastName: 'Leeson' },
+        { id: 'kc-zoe-lee', firstName: 'Zoe', lastName: 'Lee' },
+        { id: 'kc-bea-leeds', firstName: 'Bea', lastName: 'Leeds' },
+    ];
+    const res = await searchAs('lee');
+    assert.deepEqual(res.body.users.map((u) => u.id), ['kc-zoe-lee', 'kc-adam-leeson', 'kc-bea-leeds']);
+});
+
+test('when Keycloak has more than 50 partial matches, whole-name matches are still found', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        ...Array.from({ length: 60 }, (_, i) => ({ id: `kc-leeson-${i}`, firstName: `A${String(i).padStart(2, '0')}`, lastName: 'Leeson' })),
+        { id: 'kc-zoe-lee', firstName: 'Zoe', lastName: 'Lee' },
+    ];
+    const res = await searchAs('lee');
+    assert.equal(res.body.users[0].id, 'kc-zoe-lee');
+    assert.equal(res.body.users.length, 5);
+    assert.equal(res.body.hasMore, true);
+    assert.deepEqual(kc.namePartCalls, ['lee', 'exact:lee']);
+});
+
+test('an inactive account is skipped and the next match takes its place', async () => {
+    payloadClient = fakePayload();
+    kc.directory = Array.from({ length: 30 }, (_, i) => ({ id: `kc-sam-${i}`, firstName: 'Sam', lastName: `Surname${String(i).padStart(2, '0')}` }));
+    kc.accountStates['kc-sam-1'] = { exists: true, enabled: false, realmRoles: ['app-user'], notBefore: 0 };
+    const res = await searchAs('sam');
+    assert.deepEqual(res.body.users.map((u) => u.id), ['kc-sam-0', 'kc-sam-2', 'kc-sam-3', 'kc-sam-4', 'kc-sam-5']);
+    assert.equal(res.body.hasMore, true);
+});
+
+test('a short word is fine alongside one of 3 letters or more, but not on its own', async () => {
+    payloadClient = fakePayload();
+    kc.directory = [
+        { id: 'kc-ann-wu', firstName: 'Ann', lastName: 'Wu' },
+        { id: 'kc-ann-ross', firstName: 'Ann', lastName: 'Ross' },
+    ];
+    assert.deepEqual((await searchAs('ann wu')).body.users.map((u) => u.id), ['kc-ann-wu']);
+    assert.equal((await searchAs('wu')).error.statusCode, 400);
+    assert.equal((await searchAs('an wu')).error.statusCode, 400);
 });
 
 test('wildcards and quotes are stripped, and fewer than 3 letters is rejected', async () => {

@@ -6,9 +6,10 @@
  * someone who never saved preferences has no row, so code asks who turned it off.
  *
  * Name search matches the start of a first or last name only; preferred names (honorifics,
- * names people choose to go by) are shown, never searched. Opted-out and inactive accounts
- * are removed before results are counted, so "too many matches" never hints that hidden
- * people exist.
+ * names people choose to go by) are shown, never searched. At most 5 results, best matches
+ * first, with `hasMore` when others match too. There is no paging, so the search can't list
+ * everyone. Opted-out and inactive accounts are removed before results are counted, so
+ * `hasMore` never hints that hidden people exist.
  */
 
 import { getPayloadClient } from '../payload/index.js';
@@ -16,9 +17,10 @@ import { findUsersByNamePart, getUserAccountState, getKeycloakUser, findUserByEm
 import { hasAppAccess } from '../auth/providers/keycloak.js';
 import { avatarUrlFor } from './avatars.js';
 
+/** Letters in the longest typed word. Other words can be shorter ("ann wu"). */
 export const NAME_SEARCH_MIN_LENGTH = 3;
 export const NAME_SEARCH_MAX_RESULTS = 5;
-/** How many Keycloak matches to look at; more than this is "too many". */
+/** How many Keycloak matches to look at per query. */
 const CANDIDATE_LIMIT = 50;
 
 /** Which of these people turned off "Allow others to find you by name". */
@@ -52,11 +54,28 @@ export function cleanNameTerm(raw) {
 
 const splitWords = (text) => text.toLocaleLowerCase().split(/[\s-]+/).filter(Boolean);
 
+const nameWordsOf = (user) => splitWords(`${user.firstName} ${user.lastName}`);
+const letterCount = (word) => word.replace(/[^\p{L}]/gu, '').length;
+
 /** Every typed word starts one of the person's first- or last-name words. */
 export function matchesNameStart(user, words) {
-    const nameWords = splitWords(`${user.firstName} ${user.lastName}`);
+    const nameWords = nameWordsOf(user);
     return words.every((w) => nameWords.some((n) => n.startsWith(w)));
 }
+
+/** Typed words that are a whole name word: "lee" ranks Anna Lee above Sam Leeson. */
+function wholeWordMatches(user, words) {
+    const nameWords = nameWordsOf(user);
+    return words.filter((w) => nameWords.includes(w)).length;
+}
+
+const fullName = (u) => [u.firstName, u.lastName].filter(Boolean).join(' ');
+
+/**
+ * The part of an email after the @ (e.g. "queensu.ca"): enough to tell two people with the same
+ * name apart by institution, without revealing the address.
+ */
+const emailDomain = (email) => String(email || '').split('@')[1]?.toLowerCase() || null;
 
 /** Enabled, and approved to use the app (not a registration still awaiting review). */
 async function isActiveAppUser(sub) {
@@ -69,36 +88,49 @@ async function isActiveAppUser(sub) {
 }
 
 /**
- * People whose first or last name starts with what was typed.
+ * People whose first or last name starts with what was typed, best matches first.
  * `includeUnfindable`: platform admins also find people who turned name search off.
- * @returns {Promise<{ tooShort?: true, tooMany: boolean, users: { id, name, preferredName, avatarUrl }[] }>}
+ * @returns {Promise<{ tooShort?: true, hasMore: boolean, users: { id, name, preferredName, domain, avatarUrl }[] }>}
  */
 export async function searchUsersByName(raw, { includeUnfindable = false } = {}) {
-    const term = cleanNameTerm(raw);
-    if (term.replace(/\s/g, '').length < NAME_SEARCH_MIN_LENGTH) return { tooShort: true, tooMany: false, users: [] };
+    const words = splitWords(cleanNameTerm(raw));
+    const longest = words.reduce((a, b) => (letterCount(b) > letterCount(a) ? b : a), '');
+    if (letterCount(longest) < NAME_SEARCH_MIN_LENGTH) return { tooShort: true, hasMore: false, users: [] };
 
-    const words = splitWords(term);
-    const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
-    const { users: candidates, truncated } = await findUsersByNamePart(longest, CANDIDATE_LIMIT);
-    if (truncated) return { tooMany: true, users: [] };
+    let { users: candidates, truncated } = await findUsersByNamePart(longest, CANDIDATE_LIMIT);
+    if (truncated) {
+        // Keycloak's 50 come in its own order, so whole-name matches ("Lee" among the
+        // Leesons) could be missing: ask for those too.
+        const { users: exact } = await findUsersByNamePart(longest, CANDIDATE_LIMIT, { exact: true });
+        candidates = [...new Map([...exact, ...candidates].map((u) => [u.id, u])).values()];
+    }
 
     let matches = candidates.filter((u) => matchesNameStart(u, words));
     if (!includeUnfindable) {
         const hidden = await getUnfindableSubs(matches.map((u) => u.id));
         matches = matches.filter((u) => !hidden.has(u.id));
     }
-    const active = await Promise.all(matches.map((u) => isActiveAppUser(u.id)));
-    matches = matches.filter((_, i) => active[i]);
-    if (matches.length > NAME_SEARCH_MAX_RESULTS) return { tooMany: true, users: [] };
+    matches.sort((a, b) => wholeWordMatches(b, words) - wholeWordMatches(a, words)
+        || fullName(a).localeCompare(fullName(b)));
 
-    const users = await Promise.all(matches.map(async (u) => ({
+    // Check accounts in rank order, only until one more than can be shown is found.
+    const shown = [];
+    let next = 0;
+    while (shown.length <= NAME_SEARCH_MAX_RESULTS && next < matches.length) {
+        const batch = matches.slice(next, next + NAME_SEARCH_MAX_RESULTS + 1 - shown.length);
+        next += batch.length;
+        const active = await Promise.all(batch.map((u) => isActiveAppUser(u.id)));
+        shown.push(...batch.filter((_, i) => active[i]));
+    }
+
+    const users = await Promise.all(shown.slice(0, NAME_SEARCH_MAX_RESULTS).map(async (u) => ({
         id: u.id,
-        name: [u.firstName, u.lastName].filter(Boolean).join(' '),
+        name: fullName(u),
         preferredName: u.preferredName || null,
+        domain: emailDomain(u.email),
         avatarUrl: await avatarUrlFor(u.id),
     })));
-    users.sort((a, b) => a.name.localeCompare(b.name));
-    return { tooMany: false, users };
+    return { hasMore: shown.length > NAME_SEARCH_MAX_RESULTS || truncated, users };
 }
 
 /**
@@ -117,6 +149,23 @@ export function displayNameWithoutEmail(user) {
 export function withoutContactDetails(person) {
     const { email, username, ...rest } = person;
     return { ...rest, displayName: displayNameWithoutEmail(person) };
+}
+
+/** App admins and org admins: they find everyone and see everyone's email. */
+export function isPlatformAdmin(req) {
+    return req.user?.role === 'admin' || req.user?.role === 'org-admin';
+}
+
+/**
+ * Emails stay with platform admins (and each person's own): everyone else sees names and
+ * pictures. People can be added by name search, so others on a case or in a group may not know
+ * (or need) their email. `accountIdOf` picks the person's account id out of the object.
+ */
+export function contactDetailsFor(req, accountIdOf = (person) => person.id) {
+    const seesAll = isPlatformAdmin(req);
+    return (person) => (!person || seesAll || accountIdOf(person) === req.user?.keycloakSub
+        ? person
+        : withoutContactDetails(person));
 }
 
 /**

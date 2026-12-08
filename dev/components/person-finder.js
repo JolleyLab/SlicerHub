@@ -1,21 +1,39 @@
-import { LitElement, html, css } from 'lit-element';
+import { LitElement, html, css, svg } from 'lit-element';
 import { t } from '../i18n/index.js';
 import './person-chip.js';
-import './app-button.js';
 
 const SEARCH_DELAY_MS = 300;
 const MIN_LETTERS = 3;
 
 const isEmail = (text) => text.includes('@');
 const letterCount = (text) => text.replace(/[^\p{L}]/gu, '').length;
+/** Search needs one word of 3+ letters; the others can be shorter ("ann wu"). */
+const longEnough = (text) => text.split(/[\s-]+/).some((word) => letterCount(word) >= MIN_LETTERS);
+
+const searchIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
+const mailIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>`;
+
+/**
+ * Under a name-search result: the preferred name (when it differs) and email domain, which
+ * tells apart two people with the same name and no photo.
+ */
+export function personSubLine(user) {
+    const preferred = user.preferredName && user.preferredName !== user.name ? user.preferredName : '';
+    return [preferred, user.domain].filter(Boolean).join(' · ');
+}
 
 /**
  * Find someone to add to a case or group: by name as you type, or by exact email
- * (notes/user-search-design.md). Name results show the photo and legal name, with the
- * preferred name underneath; never an email.
+ * (notes/user-search-design.md). A search box with its suggestions attached underneath
+ * (ARIA combobox: ↑/↓ move, Enter picks, Esc closes). Name results show the photo and legal
+ * name, with the preferred name and email domain underneath; never the email address. Typed
+ * text with an @ offers one row, "Add by email", which looks the address up.
  *
  * Properties:
- *   searchFn    async (name) => { users: [{ id, name, preferredName, avatarUrl }], tooMany }
+ *   searchFn    async (name) => { users: [{ id, name, preferredName, domain, avatarUrl }], hasMore }
+ *               (at most 5, best first; hasMore: others match too, so type more to narrow)
  *   lookupFn    async (email) => user (throws with .status 404 when there's no account)
  *   excludeIds  ids already on the list; shown as "Already added" and not pickable
  *   disabled
@@ -37,57 +55,110 @@ export class PersonFinder extends LitElement {
             _message: { state: true },
             _isError: { state: true },
             _busy: { state: true },
+            _open: { state: true },
+            _active: { state: true },
         };
     }
 
     static get styles() {
         return css`
-            :host { display: flex; flex-direction: column; gap: 8px; }
-            .row { display: flex; gap: 8px; align-items: stretch; }
-            input {
-                flex: 1;
-                min-width: 0;
+            :host { display: block; }
+            .box {
                 border: 1px solid var(--color-control-border);
-                border-radius: 6px;
-                padding: 9px 12px;
-                font: inherit;
-                font-size: max(0.9rem, var(--field-font-min, 0px));
+                border-radius: 8px;
                 background: var(--color-background);
-                color: var(--color-text-primary, inherit);
+                overflow: hidden;
             }
-            input:focus {
-                outline: none;
+            .box:focus-within {
                 border-color: var(--color-focus);
                 box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-focus) 20%, transparent);
             }
-            .status { margin: 0; font-size: 0.85rem; color: var(--color-text-secondary); }
-            .status.error { color: var(--color-status-error-fg, #c62828); }
-            ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-            button.result {
+            .box.open { box-shadow: 0 6px 18px rgb(0 0 0 / 0.12); }
+            .box.open:focus-within {
+                box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-focus) 20%, transparent), 0 6px 18px rgb(0 0 0 / 0.12);
+            }
+            .field {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 0 12px;
+                color: var(--color-text-secondary);
+            }
+            input {
+                flex: 1;
+                min-width: 0;
+                border: none;
+                outline: none;
+                padding: 10px 0;
+                font: inherit;
+                font-size: max(0.9rem, var(--field-font-min, 0px));
+                background: transparent;
+                color: var(--color-text-primary, inherit);
+            }
+            input:disabled { cursor: not-allowed; }
+            .spinner {
+                width: 14px;
+                height: 14px;
+                flex: 0 0 14px;
+                box-sizing: border-box;
+                border: 2px solid currentColor;
+                border-right-color: transparent;
+                border-radius: 50%;
+                animation: finder-spin 0.8s linear infinite;
+            }
+            @keyframes finder-spin { to { transform: rotate(360deg); } }
+            @media (prefers-reduced-motion: reduce) {
+                .spinner { animation: none; border-right-color: currentColor; }
+            }
+            .panel { border-top: 1px solid var(--color-border); padding: 4px; }
+            ul { list-style: none; margin: 0; padding: 0; }
+            li {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
                 gap: 8px;
-                width: 100%;
-                padding: 6px 8px;
-                border: 1px solid transparent;
+                min-height: 44px;
+                padding: 4px 8px;
+                box-sizing: border-box;
                 border-radius: 6px;
-                background: none;
-                color: inherit;
-                font: inherit;
-                text-align: left;
                 cursor: pointer;
                 --person-chip-size: 32px;
             }
-            button.result:hover:not(:disabled) {
-                background: color-mix(in srgb, var(--color-border) 30%, transparent);
+            li.active { background: color-mix(in srgb, var(--color-focus) 14%, transparent); }
+            li[aria-disabled='true'] { cursor: default; }
+            li[aria-disabled='true'] person-chip { opacity: 0.6; }
+            .email-row { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 0.875rem; }
+            .email-row .icon {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 32px;
+                height: 32px;
+                flex: 0 0 32px;
+                border-radius: 50%;
+                border: 1px dashed var(--color-control-border);
+                color: var(--color-text-secondary);
             }
-            button.result:focus-visible {
-                outline: 2px solid var(--color-focus);
-                outline-offset: 1px;
+            .email-row span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .tag {
+                font-size: 0.75rem;
+                padding: 2px 8px;
+                border-radius: 999px;
+                background: color-mix(in srgb, var(--color-border) 45%, transparent);
+                color: var(--color-text-secondary);
+                white-space: nowrap;
             }
-            button.result:disabled { cursor: default; opacity: 0.7; }
-            .added { font-size: 0.8rem; color: var(--color-text-secondary); white-space: nowrap; }
+            .note { margin: 0; padding: 8px; font-size: 0.8rem; color: var(--color-text-secondary); }
+            ul + .note { border-top: 1px solid var(--color-border); margin-top: 4px; }
+            .note.error { color: var(--color-status-error-fg, #c62828); }
+            .visually-hidden {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                overflow: hidden;
+                clip: rect(0 0 0 0);
+                white-space: nowrap;
+            }
         `;
     }
 
@@ -117,6 +188,8 @@ export class PersonFinder extends LitElement {
         this._message = '';
         this._isError = false;
         this._busy = false;
+        this._open = false;
+        this._active = -1;
     }
 
     _show(message, isError = false) {
@@ -124,34 +197,72 @@ export class PersonFinder extends LitElement {
         this._isError = isError;
     }
 
+    /** What the list offers: the email row for an address, otherwise the people found. */
+    get _options() {
+        const text = this._query.trim();
+        if (isEmail(text)) return [{ email: text }];
+        return this._results.map((user) => ({ user, disabled: this._isExcluded(user) }));
+    }
+
+    _firstPickable(options = this._options) {
+        return options.findIndex((o) => !o.disabled);
+    }
+
     _onInput(event) {
         this._query = event.target.value;
+        this._open = true;
         clearTimeout(this._timer);
         this._seq += 1; // anything still in flight is now stale
         this._busy = false;
         const text = this._query.trim();
         this._results = [];
-        if (!text) return this._show('');
-        if (isEmail(text)) return this._show(t('people.pressEnterForEmail'));
-        if (letterCount(text) < MIN_LETTERS) return this._show(t('people.typeMoreLetters'));
         this._show('');
+        this._active = this._firstPickable();
+        if (!text || isEmail(text)) return;
+        if (!longEnough(text)) return this._show(t('people.typeMoreLetters'));
         this._timer = setTimeout(() => this._searchName(text), SEARCH_DELAY_MS);
     }
 
-    _onSubmit(event) {
-        event.preventDefault();
-        clearTimeout(this._timer);
-        const text = this._query.trim();
-        if (!text || this.disabled) return;
-        if (isEmail(text)) this._lookupEmail(text);
-        else if (letterCount(text) >= MIN_LETTERS) this._searchName(text);
+    _onKeyDown(event) {
+        const options = this._options;
+        const move = (step) => {
+            event.preventDefault();
+            this._open = true;
+            if (!options.length) return;
+            let i = this._active;
+            for (let n = 0; n < options.length; n++) {
+                i = (i + step + options.length) % options.length;
+                if (!options[i].disabled) { this._active = i; return; }
+            }
+        };
+        if (event.key === 'ArrowDown') move(1);
+        else if (event.key === 'ArrowUp') move(-1);
+        else if (event.key === 'Escape' && this._open) {
+            event.preventDefault();
+            event.stopPropagation(); // close the list, not the dialog around it
+            this._open = false;
+        } else if (event.key === 'Enter') {
+            event.preventDefault();
+            const option = options[this._active];
+            if (option && !option.disabled) this._choose(option);
+            else if (!options.length && longEnough(this._query.trim())) {
+                clearTimeout(this._timer);
+                this._searchName(this._query.trim());
+            }
+        }
+    }
+
+    _choose(option) {
+        if (this.disabled || option.disabled) return;
+        if (option.email) this._lookupEmail(option.email);
+        else this._pick({ user: option.user });
     }
 
     /** Runs `request` unless a newer keystroke has superseded it; 429s say when to retry. */
     async _run(request) {
         const seq = ++this._seq;
         this._busy = true;
-        this._show(t('people.searching'));
+        this._show('');
         try {
             const result = await request();
             return seq === this._seq ? { result } : null;
@@ -179,9 +290,9 @@ export class PersonFinder extends LitElement {
             this._cache.set(key, data);
         }
         this._results = data.users || [];
-        if (data.tooMany) this._show(t('people.tooManyMatches'));
-        else if (!this._results.length) this._show(t('people.noMatches'));
-        else this._show('');
+        this._active = this._firstPickable();
+        if (!this._results.length) this._show(t('people.noMatches'));
+        else this._show(data.hasMore ? t('people.moreMatches') : '');
     }
 
     async _lookupEmail(email) {
@@ -203,44 +314,68 @@ export class PersonFinder extends LitElement {
         this._query = '';
         this._results = [];
         this._show('');
+        this._open = false;
+        this._active = -1;
         this.dispatchEvent(new CustomEvent('person-picked', { detail, bubbles: true, composed: true }));
     }
 
-    _renderResult(user) {
-        const added = this._isExcluded(user);
-        const sub = user.preferredName && user.preferredName !== user.name ? user.preferredName : '';
+    _renderOption(option, index) {
+        const { user, email, disabled } = option;
         return html`
-            <li>
-                <button class="result" type="button" ?disabled=${added || this.disabled}
-                    @click=${() => this._pick({ user })}>
-                    <person-chip .avatarUrl=${user.avatarUrl || ''} .name=${user.name} .secondaryLine=${sub}></person-chip>
-                    ${added ? html`<span class="added">${t('people.alreadyAdded')}</span>` : ''}
-                </button>
+            <li id="option-${index}" role="option"
+                class=${index === this._active ? 'active' : ''}
+                aria-selected=${index === this._active ? 'true' : 'false'}
+                aria-disabled=${disabled ? 'true' : 'false'}
+                @mousedown=${(e) => e.preventDefault()}
+                @mousemove=${() => { if (!disabled) this._active = index; }}
+                @click=${() => this._choose(option)}>
+                ${email
+                    ? html`<span class="email-row"><span class="icon">${mailIcon}</span><span>${t('people.addByEmail', { email })}</span></span>`
+                    : html`<person-chip .avatarUrl=${user.avatarUrl || ''} .name=${user.name}
+                        .secondaryLine=${personSubLine(user)} .colorKey=${user.id}></person-chip>`}
+                ${disabled ? html`<span class="tag">${t('people.alreadyAdded')}</span>` : ''}
             </li>
         `;
     }
 
     render() {
+        const options = this._options;
+        const open = this._open && !!this._query.trim() && (options.length > 0 || !!this._message);
+        const activeId = open && this._active >= 0 && this._active < options.length ? `option-${this._active}` : '';
         return html`
-            <form class="row" @submit=${(e) => this._onSubmit(e)}>
-                <input
-                    type="text"
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder=${t('people.findPlaceholder')}
-                    aria-label=${t('people.findPlaceholder')}
-                    .value=${this._query}
-                    ?disabled=${this.disabled}
-                    @input=${(e) => this._onInput(e)}
-                />
-                <app-button variant="ghost" type="submit" ?disabled=${this.disabled || this._busy || !this._query.trim()}>
-                    ${this._busy ? t('people.finding') : t('people.find')}
-                </app-button>
-            </form>
-            <p class="status ${this._isError ? 'error' : ''}" role="status" aria-live="polite">${this._message}</p>
-            ${this._results.length ? html`
-                <ul aria-label=${t('people.searchResults')}>${this._results.map((u) => this._renderResult(u))}</ul>
-            ` : ''}
+            <div class="box ${open ? 'open' : ''}">
+                <div class="field">
+                    ${searchIcon}
+                    <input
+                        type="text"
+                        role="combobox"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-autocomplete="list"
+                        aria-controls="finder-options"
+                        aria-expanded=${open ? 'true' : 'false'}
+                        aria-activedescendant=${activeId}
+                        placeholder=${t('people.findPlaceholder')}
+                        aria-label=${t('people.findPlaceholder')}
+                        .value=${this._query}
+                        ?disabled=${this.disabled}
+                        @input=${(e) => this._onInput(e)}
+                        @keydown=${(e) => this._onKeyDown(e)}
+                        @focus=${() => { this._open = true; }}
+                        @blur=${() => { this._open = false; }}
+                    />
+                    ${this._busy ? html`<span class="spinner" aria-hidden="true"></span>` : ''}
+                </div>
+                ${open ? html`
+                    <div class="panel">
+                        ${options.length ? html`
+                            <ul id="finder-options" role="listbox" aria-label=${t('people.searchResults')}>
+                                ${options.map((o, i) => this._renderOption(o, i))}
+                            </ul>` : ''}
+                        ${this._message ? html`<p class="note ${this._isError ? 'error' : ''}" aria-hidden="true">${this._message}</p>` : ''}
+                    </div>` : ''}
+            </div>
+            <p class="visually-hidden" role="status" aria-live="polite">${this._busy ? t('people.searching') : this._message}</p>
         `;
     }
 }

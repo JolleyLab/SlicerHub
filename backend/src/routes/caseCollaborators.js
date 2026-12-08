@@ -37,7 +37,7 @@ import { avatarUrlFor } from '../services/avatars.js';
 import { SITE_ADMIN_CASE_ROLE } from '../utils/caseRoles.js';
 import { bellCount } from '../utils/bellCount.js';
 import { msg } from '../i18n/index.js';
-import { getUnfindableSubs, searchUsersByName, findPersonToAdd, displayNameWithoutEmail, withoutContactDetails } from '../services/userDirectory.js';
+import { getUnfindableSubs, searchUsersByName, findPersonToAdd, displayNameWithoutEmail, isPlatformAdmin, contactDetailsFor } from '../services/userDirectory.js';
 import { emailLookupLimits, nameSearchLimits } from '../middleware/userLookupLimits.js';
 
 const GROUP_ID_PREFIX = 'group:';
@@ -89,22 +89,6 @@ async function buildMergedCollaborators(caseId, req) {
     return [...withAvatars, ...groupCollaborators];
 }
 
-function isPlatformAdmin(req) {
-    return req.user?.role === 'admin' || req.user?.role === 'org-admin';
-}
-
-/**
- * Emails stay with platform admins (and each person's own): everyone else on a case sees
- * names and pictures. People can be added by name search, so others on the case may not know
- * (or need) their email.
- */
-function contactDetailsFor(req) {
-    const seesAll = isPlatformAdmin(req);
-    return (person) => (!person || seesAll || person.id === req.user?.keycloakSub
-        ? person
-        : withoutContactDetails(person));
-}
-
 async function getPlatformAdminSubs() {
     const lists = await Promise.all(['app-org-admin', 'app-admin'].map(getUsersWithRealmRole));
     return new Set(lists.flat().map(u => u.id));
@@ -143,8 +127,8 @@ function makeGroupMemberDescriber(req) {
             if (platformAdminViewer) {
                 return { id: m.kcSub, displayName: kcUser ? kcDisplayName(kcUser) : m.kcSub, email: kcUser?.email || '' };
             }
-            // Names only (preferred, then full, then username) — never email for non-admin viewers.
-            return { id: m.kcSub, displayName: (kcUser && kcDisplayName({ ...kcUser, email: '' })) || 'Unnamed member' };
+            // Names only (preferred, then full): never the email or username (the username is the email).
+            return { id: m.kcSub, displayName: displayNameWithoutEmail(kcUser) || 'Unnamed member' };
         }));
         return { members, hiddenCount: all.length - visible.length };
     };
@@ -216,7 +200,7 @@ export default function caseCollaboratorsRoutes(app) {
         const result = await searchUsersByName(req.query.name, { includeUnfindable: isPlatformAdmin(req) });
         if (result.tooShort) throw new ValidationError(msg('user_lookup.name_too_short'), null, 'user_lookup.name_too_short');
         res.set('Cache-Control', 'no-store');
-        res.json({ users: result.users, tooMany: result.tooMany });
+        res.json({ users: result.users, hasMore: result.hasMore });
     }));
 
     /** The bell: invites awaiting approval on the cases the requester administers (the same cases as the list below). */

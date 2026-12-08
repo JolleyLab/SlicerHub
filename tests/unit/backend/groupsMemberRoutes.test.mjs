@@ -34,7 +34,7 @@ const store = { members: {}, calls: { update: [], remove: [], add: [] } };
 mock.module('../../../backend/src/services/groupStore.js', {
     namedExports: {
         listGroups: async () => [],
-        getGroup: async () => null,
+        getGroup: async (id) => ({ id, members: Object.values(store.members).filter((m) => m.groupId === id) }),
         createGroup: async () => ({}),
         updateGroup: async () => ({}),
         deleteGroup: async () => {},
@@ -162,4 +162,20 @@ test('a group manager can add someone found by name, by account id, but only an 
     const waiting = await dispatch(app, 'POST', '/api/my-groups/own/members', { user: MALLORY, body: { userId: 'kc-waiting' } });
     assert.equal(waiting.error.statusCode, 404);
     assert.deepEqual(store.calls.add, [{ groupId: 'own', kcSub: 'kc-found' }]);
+});
+
+test('group member lists show emails only to platform admins and to each person themselves', async () => {
+    kcUsers['kc-mallory'] = { id: 'kc-mallory', firstName: 'Mallory', lastName: 'M', email: 'mallory@example.org', username: 'mallory@example.org', roles: ['app-user'] };
+    kcUsers['kc-bob'] = { id: 'kc-bob', firstName: 'Robert', lastName: 'B', preferredName: 'Dr. Bob', email: 'bob@example.org', username: 'bob@example.org', roles: ['app-user'] };
+
+    const asMember = await dispatch(app, 'GET', '/api/my-groups/own/members', { user: MALLORY });
+    const bySub = Object.fromEntries(asMember.body.data.map((m) => [m.kcSub, m]));
+    assert.equal(bySub['kc-mallory'].email, 'mallory@example.org');
+    assert.equal(bySub['kc-bob'].email, undefined);
+    assert.equal(bySub['kc-bob'].username, undefined);
+    assert.equal(bySub['kc-bob'].displayName, 'Dr. Bob');
+
+    const asAdmin = await dispatch(app, 'GET', '/api/admin/groups/own', { user: ORG_ADMIN });
+    const bob = asAdmin.body.data.members.find((m) => m.kcSub === 'kc-bob');
+    assert.equal(bob.email, 'bob@example.org');
 });

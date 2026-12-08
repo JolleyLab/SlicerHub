@@ -119,7 +119,7 @@ export async function lookupCaseUser(email) {
 
 /**
  * Find people by the start of their first or last name (people dialog, groups page).
- * Returns { users: [{ id, name, preferredName, avatarUrl }], tooMany }. Never includes emails.
+ * Returns { users: [{ id, name, preferredName, domain, avatarUrl }], hasMore }: at most 5, best matches first. Never includes emails.
  */
 export async function searchPeopleByName(name) {
     const res = await fetch(

@@ -14,7 +14,7 @@ import './badge-pill.js';
 import './icon-button.js';
 import './dropdown-select.js';
 import './info-tip.js';
-import './person-finder.js';
+import { personSubLine } from './person-finder.js';
 
 const DEFAULT_ROLE_OPTIONS = Object.freeze([
     Object.freeze({ value: '', label: t('roles.selectRole'), disabled: true }),
@@ -131,7 +131,7 @@ export class PeopleDialog extends LitElement {
             roleOptions: { type: Array },
             /** Optional async (email) => user */
             lookupFn: { attribute: false },
-            /** Optional async (name) => { users, tooMany } (find people by name) */
+            /** Optional async (name) => { users, hasMore } (find people by name) */
             searchFn: { attribute: false },
             /** Optional async ({ email, role }) => invite result */
             inviteFn: { attribute: false },
@@ -426,6 +426,7 @@ export class PeopleDialog extends LitElement {
                     .avatarUrl=${member.avatarUrl || ''}
                     .name=${name}
                     .secondaryLine=${secondary}
+                    .colorKey=${isGroup ? '' : member.id}
                     title=${isGroup ? groupMembersTitle(member.groupMembers, member.hiddenMemberCount) : ''}
                 ></person-chip>
                 <div class="meta">
@@ -453,13 +454,12 @@ export class PeopleDialog extends LitElement {
         `;
     }
 
-    /** The person about to be invited: name and picture, then their email (only if it was typed) or preferred name. */
+    /** The person about to be invited: name and picture, then their email (only if it was typed) or preferred name and domain. */
     matchedChip() {
         if (this.unknownEmail) return { name: this.unknownEmail, sub: t('people.newAccount'), avatarUrl: '' };
         const user = this.matchedUser;
         const name = user.name || displayName(user, this.nameContext);
-        const preferred = user.preferredName && user.preferredName !== name ? user.preferredName : '';
-        return { name, sub: user.email || preferred, avatarUrl: user.avatarUrl || '' };
+        return { name, sub: user.email || personSubLine({ ...user, name }), avatarUrl: user.avatarUrl || '', colorKey: user.id };
     }
 
     renderInvite() {
@@ -481,7 +481,7 @@ export class PeopleDialog extends LitElement {
                 ` : ''}
                 ${chip ? html`
                     <div class="invite-match">
-                        <person-chip .avatarUrl=${chip.avatarUrl} .name=${chip.name} .secondaryLine=${chip.sub}></person-chip>
+                        <person-chip .avatarUrl=${chip.avatarUrl} .name=${chip.name} .secondaryLine=${chip.sub} .colorKey=${chip.colorKey || ''}></person-chip>
                         <div class="meta">
                             <dropdown-select
                                 .value=${this.inviteRole}

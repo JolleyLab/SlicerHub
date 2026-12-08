@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit-element';
-import { avatarCircleStyles } from '../styles/avatar.js';
+import { avatarCircleStyles, avatarTint } from '../styles/avatar.js';
 
 /**
  * Avatar circle + name + optional secondary line (email, role, etc.).
@@ -8,6 +8,7 @@ import { avatarCircleStyles } from '../styles/avatar.js';
  *   avatarUrl     String   URL for the avatar image; falls back to initials
  *   name          String   Primary display name
  *   secondaryLine String   Email, role, or any secondary text (optional)
+ *   colorKey      String   Optional (an account id): gives the initials circle its own colour
  *
  * CSS custom property:
  *   --person-chip-size   Avatar diameter in px  (default: 32px)
@@ -18,6 +19,7 @@ export class PersonChip extends LitElement {
             avatarUrl:     { type: String },
             name:          { type: String },
             secondaryLine: { type: String },
+            colorKey:      { type: String },
             _imgError:     { type: Boolean, state: true }
         };
     }
@@ -49,6 +51,8 @@ export class PersonChip extends LitElement {
                 font-size: 0.8rem;
                 font-weight: 600;
             }
+            .avatar.tinted { background: var(--avatar-tint); color: #fff; }
+            :host-context([data-theme='dark']) .avatar.tinted { background: var(--avatar-tint-dark); color: #111827; }
             .identity {
                 min-width: 0;
                 display: flex;
@@ -82,7 +86,8 @@ export class PersonChip extends LitElement {
 
     render() {
         return html`
-            <div class="avatar" aria-hidden="true">
+            <div class="avatar ${this.colorKey ? 'tinted' : ''}" aria-hidden="true"
+                style=${this.colorKey ? avatarTint(this.colorKey) : ''}>
                 ${this.avatarUrl && !this._imgError
                     ? html`<img src=${this.avatarUrl} alt="" @error=${() => { this._imgError = true; }}>`
                     : this._initial()}

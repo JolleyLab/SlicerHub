@@ -178,12 +178,13 @@ export async function findUserByEmail(email) {
  * Enabled users whose first or last name contains `part` (Keycloak's match: anywhere in the
  * name, any case). Never matches on email or username, so callers can't find people by a
  * fragment of their address. Callers apply their own, stricter matching.
+ * `exact`: only first or last names equal to `part` (any case).
  * `truncated`: a query returned `max` users, so there may be more than were returned.
  */
-export async function findUsersByNamePart(part, max = 50) {
+export async function findUsersByNamePart(part, max = 50, { exact = false } = {}) {
     const q = encodeURIComponent(part);
     const pages = await Promise.all(['firstName', 'lastName'].map((field) =>
-        keycloakGet(`/users?${field}=${q}&enabled=true&max=${max}`)));
+        keycloakGet(`/users?${field}=${q}&enabled=true&max=${max}${exact ? '&exact=true' : ''}`)));
     const byId = new Map();
     for (const page of pages) {
         for (const u of Array.isArray(page) ? page : []) {
