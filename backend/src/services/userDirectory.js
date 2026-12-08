@@ -17,9 +17,9 @@ import { findUsersByNamePart, findUsersByFirstAndLast, getUserAccountState, getK
 import { hasAppAccess } from '../auth/providers/keycloak.js';
 import { avatarUrlFor } from './avatars.js';
 import { msg } from '../i18n/index.js';
-import { displayNameWithoutEmail } from './personName.js';
+import { displayNameWithoutEmail, isPlatformAdmin } from './personPrivacy.js';
 
-export { displayNameWithoutEmail };
+export { displayNameWithoutEmail, isPlatformAdmin };
 
 /** Letters in the longest typed word. Other words can be shorter ("ann wu"). */
 export const NAME_SEARCH_MIN_LENGTH = 3;
@@ -153,11 +153,6 @@ export async function searchUsersByName(raw, { includeUnfindable = false } = {})
 export function withoutContactDetails(person) {
     const { email, username, ...rest } = person;
     return { ...rest, displayName: displayNameWithoutEmail(person) || msg('user_lookup.unnamed_member') };
-}
-
-/** App admins and org admins: they find everyone and see everyone's email. */
-export function isPlatformAdmin(req) {
-    return req.user?.role === 'admin' || req.user?.role === 'org-admin';
 }
 
 /**

@@ -56,9 +56,11 @@ function groupIdFromCollaboratorId(id) {
  * look like any other collaborator in the list — same id/role/display shape,
  * just `type: 'group'` and a member count instead of an email.
  * People's emails are left out unless the viewer may see them (contactDetailsFor), so every
- * response that returns the list (GET, PUT, group added) shows the same thing.
+ * response that returns the list (GET, PUT, group added) shows the same thing. The case's own
+ * admins (`viewerIsCaseAdmin`) also see the email of anyone with no name yet: usually someone
+ * they invited who hasn't set up their account, and whose email is in their invite list anyway.
  */
-async function buildMergedCollaborators(caseId, req) {
+async function buildMergedCollaborators(caseId, req, { viewerIsCaseAdmin = false } = {}) {
     const describeMembers = makeGroupMemberDescriber(req);
     const [userCollaborators, groupAccess] = await Promise.all([
         listCaseCollaborators(caseId),
@@ -84,7 +86,8 @@ async function buildMergedCollaborators(caseId, req) {
     // marker left by someone who no longer is gives read only until a role is assigned; the row
     // asks for one without saying why (their job change isn't the case's business).
     // Same check as access (isSiteAdminAccount), so the role counts when it comes through a group.
-    const forViewer = contactDetailsFor(req);
+    const contactDetails = contactDetailsFor(req);
+    const forViewer = (person) => (viewerIsCaseAdmin && !displayNameWithoutEmail(person) ? person : contactDetails(person));
     const withAvatars = await Promise.all(userCollaborators.map(async (c) => {
         const [avatarUrl, siteAdmin] = await Promise.all([avatarUrlFor(c.id), isSiteAdminAccount(c.id)]);
         return forViewer({ ...c, type: 'user', avatarUrl, siteAdmin, needsRole: c.role === SITE_ADMIN_CASE_ROLE && !siteAdmin });
@@ -295,7 +298,7 @@ export default function caseCollaboratorsRoutes(app) {
         await assertCaseAccess(doc, req, 'read_only');
 
         const [collaborators, ownerKc] = await Promise.all([
-            buildMergedCollaborators(req.params.id, req),
+            getCaseRole(doc, req).then((role) => buildMergedCollaborators(req.params.id, req, { viewerIsCaseAdmin: role === 'admin' })),
             doc.owner_id ? getKeycloakUser(doc.owner_id).catch(() => null) : Promise.resolve(null),
         ]);
 
@@ -581,7 +584,7 @@ export default function caseCollaboratorsRoutes(app) {
 
         // ── Admin path: act immediately ──────────────────────────────────────
         await setGroupAccessForCase(req.params.id, groupId, effectiveRole);
-        const collaborators = await buildMergedCollaborators(req.params.id, req);
+        const collaborators = await buildMergedCollaborators(req.params.id, req, { viewerIsCaseAdmin: true });
         res.status(201).json({
             status: 'added',
             group:  { id: groupId, name: group.name },
@@ -744,6 +747,17 @@ export default function caseCollaboratorsRoutes(app) {
             }
         }
 
+        // People not on the case yet pass the same check as adding by id (findPersonToAdd):
+        // otherwise any id (someone opted out of name search, an unapproved or unknown account)
+        // could be added here. Checked before anything changes, so nothing is half applied.
+        const includeUnfindable = isPlatformAdmin(req);
+        for (const entry of userEntries) {
+            if (currentUsers.some((c) => c.id === entry.id)) continue;
+            if (!(await findPersonToAdd({ userId: entry.id }, { includeUnfindable }))) {
+                throw new NotFoundError(msg('user_lookup.not_found'), null, 'user_lookup.not_found');
+            }
+        }
+
         // Groups must exist before we link them to the case
         const currentGroups = await listGroupAccessForCase(req.params.id);
         for (const entry of groupEntries) {
@@ -781,7 +795,7 @@ export default function caseCollaboratorsRoutes(app) {
             }
         }
 
-        const updated = await buildMergedCollaborators(req.params.id, req);
+        const updated = await buildMergedCollaborators(req.params.id, req, { viewerIsCaseAdmin: true });
         res.json({ collaborators: updated });
     }));
 

@@ -22,7 +22,8 @@ export default {
         invite_pending: 'That person already has a pending invite.',
         email_required: 'Enter a valid full email address.',
         no_account: 'No account uses that email address.',
-        unnamed_member: 'Unnamed member'
+        unnamed_member: 'Unnamed member',
+        someone_new: 'someone new'
     },
     auth: {
         access_token_required: 'Access token required',

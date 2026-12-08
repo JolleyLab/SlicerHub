@@ -8,7 +8,7 @@ import { attachmentOpenFlags } from '../utils/attachmentFlags.js';
 import { assertCaseAccess, buildCaseRoleMap, getCaseRoleForSub, isSiteAdmin } from '../utils/caseAccess.js';
 import { removeAllGroupAccessForCase } from '../services/caseGroupAccess.js';
 import { getKeycloakUser } from '../services/keycloakAdmin.js';
-import { displayNameWithoutEmail } from '../services/personName.js';
+import { displayNameWithoutEmail, isPlatformAdmin } from '../services/personPrivacy.js';
 import { avatarUrlFor } from '../services/avatars.js';
 import { listRecentActivityKC } from '../services/recentActivity.js';
 import { createNotification } from '../services/notifications.js';
@@ -209,7 +209,7 @@ export default function casesRoutes(app) {
             return res.json({ events: [] });
         }
         const limit = Math.min(Number(req.query.limit) || 20, 100);
-        const events = await listRecentActivityKC({ kcSub, limit, payload });
+        const events = await listRecentActivityKC({ kcSub, limit, payload, seesAllEmails: isPlatformAdmin(req) });
         res.set('Cache-Control', 'no-store');
         res.json({ events });
     }));

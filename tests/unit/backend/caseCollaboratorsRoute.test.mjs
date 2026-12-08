@@ -682,6 +682,18 @@ test('only platform admins (and each person themselves) see emails in the member
     assert.equal(asSiteAdmin.body.owner.email, 'owner@x.org');
 });
 
+test('a case admin sees the email of a member with no name yet (an invitee); collaborators do not', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()] });
+    kc.collaborators = [{ id: 'kc-new', email: 'new@x.org', username: 'new@x.org', firstName: '', lastName: '', role: 'read_only' }];
+    groupAccess.roleFromGroups['kc-collab:1'] = 'collaborator';
+    const asAdmin = await call('GET', '/api/cases/1/collaborators', { user: ADMIN_USER });
+    assert.equal(asAdmin.body.collaborators.find((c) => c.id === 'kc-new').email, 'new@x.org');
+    const asCollab = await call('GET', '/api/cases/1/collaborators', { user: COLLAB_USER });
+    const unnamed = asCollab.body.collaborators.find((c) => c.id === 'kc-new');
+    assert.equal('email' in unnamed, false);
+    assert.equal(unnamed.displayName, 'Unnamed member');
+});
+
 test('saving the people list returns it without other people\'s emails, as GET does', async () => {
     payloadClient = fakePayload({ cases: [makeCase()] });
     kc.collaborators = [
@@ -1079,6 +1091,7 @@ test('bulk update adds new collaborators, changes roles, and removes ones no lon
         { id: 'kc-change-role', role: 'read_only' },
         { id: 'kc-remove-me', role: 'collaborator' }
     ];
+    kc.usersBySub['kc-new-person'] = { id: 'kc-new-person', firstName: 'New', lastName: 'Person' };
     const res = await call('PUT', '/api/cases/1/collaborators', {
         user: ADMIN_USER,
         body: { collaborators: [
@@ -1093,6 +1106,20 @@ test('bulk update adds new collaborators, changes roles, and removes ones no lon
     assert.deepEqual(added, ['kc-change-role', 'kc-new-person']);
     // Unchanged role must not trigger a redundant group write.
     assert.ok(!kc.calls.addUserToCaseGroup.some((c) => c.userId === 'kc-keep-same-role'));
+});
+
+test('saving the people list cannot add someone who opted out of name search, or an unknown account', async () => {
+    payloadClient = fakePayload({ cases: [makeCase()], 'user-preferences': [{ id: 1, keycloak_sub: 'kc-hidden', findable_by_name: false }] });
+    kc.collaborators = [{ id: 'kc-keep', role: 'collaborator' }];
+    kc.usersBySub['kc-hidden'] = { id: 'kc-hidden', firstName: 'Hidden', lastName: 'Person' };
+    for (const id of ['kc-hidden', 'kc-nobody']) {
+        const res = await call('PUT', '/api/cases/1/collaborators', {
+            user: ADMIN_USER, body: { collaborators: [{ id: 'kc-keep', role: 'admin' }, { id, role: 'collaborator' }] },
+        });
+        assert.equal(res.error.statusCode, 404, id);
+    }
+    // Nothing was half applied: kc-keep's role change didn't happen either.
+    assert.deepEqual(kc.calls.addUserToCaseGroup, []);
 });
 
 test('bulk update reconciles SlicerHub group entries the same way as individual users', async () => {

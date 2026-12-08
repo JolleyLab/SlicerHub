@@ -5,7 +5,8 @@
  */
 
 import { getUserCaseRoleMap, getKeycloakUser } from './keycloakAdmin.js';
-import { displayNameWithoutEmail } from './personName.js';
+import { displayNameWithoutEmail } from './personPrivacy.js';
+import { msg } from '../i18n/index.js';
 import { getCaseRoleMapFromGroups } from './caseGroupAccess.js';
 import { getGroup } from './groupStore.js';
 
@@ -19,12 +20,14 @@ export const ACTIVITY_TYPES = Object.freeze({
 /**
  * Payload + Keycloak version of recent activity.
  * Uses KC group membership for case IDs and Payload case-invites for events.
- * @param {{ kcSub: string, limit?: number, payload: object }} options
+ * @param {{ kcSub: string, limit?: number, payload: object, seesAllEmails?: boolean }} options
+ *   seesAllEmails: the viewer is a platform admin
  */
 export async function listRecentActivityKC({
     kcSub,
     limit = 20,
     payload: payloadClient,
+    seesAllEmails = false,
 }) {
     if (!kcSub || !payloadClient) return [];
 
@@ -47,6 +50,10 @@ export async function listRecentActivityKC({
     const ownedIds = ownedResult.docs.map(d => String(d.id));
 
     const allCaseIds = [...new Set([...kcCaseIds, ...ownedIds])];
+    const adminCaseIds = new Set([
+        ...[...Object.entries(roleMap), ...Object.entries(groupRoleMap)].filter(([, role]) => role === 'admin').map(([id]) => String(id)),
+        ...ownedIds,
+    ]);
     if (!allCaseIds.length) return [];
 
     // Recent invites on those cases (fetch extra to account for multi-event expansion)
@@ -79,15 +86,19 @@ export async function listRecentActivityKC({
     const inviteEvents = inviteResult.docs.flatMap((invite) => {
         const caseId = String(invite.case?.id ?? invite.case);
         const caseTitle = invite.case?.title ?? null;
-        // As in the approval list: an existing account by name (it may have been found by name
-        // search); a signup invite by its email, which is the invite.
+        // An existing account by name (it may have been found by name search). The email (a
+        // signup invite, or an account with no name yet) only for those who see it in the
+        // invite lists anyway: the case's admins, whoever sent the invite, and platform admins.
         const accountName = invite.kind === 'existing' ? nameMap[invite.keycloak_user_id] : null;
+        const seesEmail = seesAllEmails || adminCaseIds.has(caseId) || invite.inviter_id === kcSub;
         const base = {
             inviteId: String(invite.id),
             caseId,
             caseTitle,
-            inviteeEmail: invite.kind === 'group' || accountName ? null : invite.invitee_email,
-            inviteeName: invite.kind === 'group' ? groupNames[invite.group_id] : (accountName || invite.invitee_email),
+            inviteeEmail: invite.kind === 'group' || accountName || !seesEmail ? null : invite.invitee_email,
+            inviteeName: invite.kind === 'group'
+                ? groupNames[invite.group_id]
+                : (accountName || (seesEmail ? invite.invitee_email : msg('user_lookup.someone_new'))),
             proposedRole: invite.role,
         };
         if (!invite.createdAt) return [];

@@ -120,7 +120,7 @@ test('a group invite names the group as the invitee', async () => {
     assert.equal(event.inviteeName, 'Radiology Team');
 });
 
-test('an invite to an existing account names the person, not their email; a signup invite shows its email', async () => {
+test("an invite to an existing account names the person, not their email; a signup invite's email is only for admins and its sender", async () => {
     roleMap = { c1: 'collaborator' };
     users['kc-anna'] = { username: 'anna@x.org', firstName: 'Anna', lastName: 'Lee' };
     const payload = fakePayload({
@@ -135,7 +135,17 @@ test('an invite to an existing account names the person, not their email; a sign
     const [existing, signup] = await listRecentActivityKC({ kcSub: ME, payload });
     assert.equal(existing.inviteeName, 'Anna Lee');
     assert.equal(existing.inviteeEmail, null);
-    assert.equal(signup.inviteeName, 'new@x.org');
+    // A collaborator who didn't send it: no email.
+    assert.equal(signup.inviteeName, 'someone new');
+    assert.equal(signup.inviteeEmail, null);
+
+    // The case's admin, and a platform admin, see the email they also see in the invite lists.
+    roleMap = { c1: 'admin' };
+    const [, asAdmin] = await listRecentActivityKC({ kcSub: ME, payload });
+    assert.equal(asAdmin.inviteeName, 'new@x.org');
+    roleMap = { c1: 'collaborator' };
+    const [, asPlatformAdmin] = await listRecentActivityKC({ kcSub: ME, payload, seesAllEmails: true });
+    assert.equal(asPlatformAdmin.inviteeEmail, 'new@x.org');
 });
 
 test('a sent invite is one event; an invite missing createdAt contributes nothing', async () => {

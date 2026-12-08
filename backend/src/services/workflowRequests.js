@@ -10,7 +10,7 @@ import { NotFoundError } from '../utils/errors.js';
 import { isDocId } from '../utils/validation.js';
 import { getCaseRoleForSub } from '../utils/caseAccess.js';
 import { getKeycloakUser } from './keycloakAdmin.js';
-import { displayNameWithoutEmail } from './personName.js';
+import { displayNameWithoutEmail } from './personPrivacy.js';
 import { createNotification } from './notifications.js';
 import { WORKFLOWS, CASE_WORKFLOWS, REQUEST_STATUS, VISIBILITY, findAll, findEvery, copyDiffers } from './workflows.js';
 
