@@ -39,7 +39,7 @@ mock.module('../../../backend/src/payload/index.js', {
     namedExports: { getPayloadClient: () => fakePayload },
 });
 
-// The store loads the auth middleware, which starts an hourly session-cleanup interval at
+// The store loads the auth middleware, which starts a session-cleanup interval at
 // import; let it not keep the test process alive.
 const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); timer.unref?.(); return timer; };
@@ -49,7 +49,7 @@ const { deleteSessionByJti, deleteExpiredSessions, clearSessionProcedure } = awa
 const isoIn = (ms) => new Date(Date.now() + ms).toISOString();
 let nextId = 1;
 function session({ procedureUntil = null, expiresAt = isoIn(3600e3) } = {}) {
-    const row = { id: nextId++, token_jti: `jti-${nextId}`, user_id: 'u1', procedure_until: procedureUntil, expires_at: expiresAt };
+    const row = { id: nextId++, token_jti: `jti-${nextId}`, user_id: 'u1', kc_sid: `kc-${nextId}`, procedure_until: procedureUntil, expires_at: expiresAt };
     rows.push(row);
     return row;
 }
@@ -76,11 +76,11 @@ test('ending a session with procedure mode time left, or without procedure mode,
     assert.deepEqual(audit, []);
 });
 
-test('the hourly sweep records procedure mode running out when the browser was closed', async () => {
+test('the expired-session cleanup returns their Keycloak sign-ins and records procedure mode running out (page closed)', async () => {
     const closed = session({ procedureUntil: isoIn(-1000), expiresAt: isoIn(-60e3) });
     const plain = session({ expiresAt: isoIn(-60e3) });
     const ongoing = session({ procedureUntil: isoIn(3600e3) });
-    assert.equal(await deleteExpiredSessions(), 2);
+    assert.deepEqual(await deleteExpiredSessions(), [closed.kc_sid, plain.kc_sid]);
     assert.deepEqual(rows, [ongoing], 'a session that has not expired stays');
     assert.ok(!rows.includes(closed) && !rows.includes(plain));
     assert.deepEqual(audit, [ranOut]);

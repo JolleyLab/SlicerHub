@@ -17,6 +17,7 @@ import { getSessionState, setSessionState } from './services/sessionState.js';
 import './components/session-reauth-dialog.js';
 import './components/procedure-mode-dialog.js';
 import { noteSignOutReason } from './auth/login-form.js';
+import { takeInTabResult } from './services/keycloakPopup.js';
 import './pages/admin-registrations-page.js';
 import './pages/admin-groups-page.js';
 import './components/status-card.js';
@@ -241,6 +242,10 @@ export class SlicerApp extends LitElement {
         this.keycloakSub = data.keycloakSub || null;
         await hydrateUserPreferencesFromUser(this.user);
         this.startInactivityTimer();
+        // Back from starting procedure mode in this tab (popup blocked): on success the banner
+        // shows; otherwise reopen the dialog with the reason.
+        const procedure = takeInTabResult('procedure');
+        if (procedure && !procedure.ok) this._openProcedureModeDialog({ failureCode: procedure.code });
         this._authCheckDone = true;
         this._syncAuthThemeWatch();
         return;
@@ -485,10 +490,10 @@ export class SlicerApp extends LitElement {
     this._procedureEnding = true;
     setSessionState({ procedureMode: { active: false } });
     noteSignOutReason('procedure_mode_ended');
-    this.performLogout().finally(() => { this._procedureEnding = false; });
+    this.performLogout({ quiet: true }).finally(() => { this._procedureEnding = false; });
   }
 
-  _openProcedureModeDialog() {
+  _openProcedureModeDialog({ failureCode = null } = {}) {
     const settings = getSessionState().procedureSettings || {};
     if (!settings.enabled) return;
     if (!this._procedureDialog) {
@@ -503,7 +508,8 @@ export class SlicerApp extends LitElement {
     const dialog = this._procedureDialog;
     dialog.defaultHours = settings.defaultHours || 8;
     dialog.maxHours = settings.maxHours || 24;
-    dialog.open();
+    if (failureCode) dialog.showFailure(failureCode);
+    else dialog.open();
   }
 
   async _endProcedureMode() {
@@ -637,18 +643,24 @@ export class SlicerApp extends LitElement {
     await this.performLogout();
   }
 
-  /** Sign out once: a second click (or idle / procedure end) while signing out does nothing. */
-  async performLogout() {
+  /**
+   * Sign out once: a second click (or idle / procedure end) while signing out does nothing.
+   * quiet (procedure mode ran out, nobody chose to sign out): end the Keycloak sign-in through
+   * Keycloak only when it won't ask "Do you want to log out?" (we still have the ID token, e.g.
+   * the page was awake). Otherwise the server ends it: at sign-out, or in the expired-session
+   * cleanup if the page slept past the end.
+   */
+  async performLogout({ quiet = false } = {}) {
     if (this._loggingOut) return;
     this._loggingOut = true;
     try {
-      await this._signOut();
+      await this._signOut({ quiet });
     } finally {
       this._loggingOut = false;
     }
   }
 
-  async _signOut() {
+  async _signOut({ quiet = false } = {}) {
     // Guards off first: the sign-out calls below may hit an already-ended session, and
     // that must not pop up the "sign in again" dialog.
     this.stopSessionTimers();
@@ -661,7 +673,8 @@ export class SlicerApp extends LitElement {
         credentials: 'include'
       });
       const data = await res.json().catch(() => null);
-      keycloakLogoutUrl = typeof data?.logoutUrl === 'string' ? data.logoutUrl : null;
+      const url = typeof data?.logoutUrl === 'string' ? data.logoutUrl : null;
+      keycloakLogoutUrl = quiet && data?.logoutAsksFirst === true ? null : url;
     } catch (err) {
       console.error('Logout error:', err);
     }

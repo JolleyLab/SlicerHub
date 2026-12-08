@@ -29,7 +29,7 @@ mock.module('../../../backend/src/payload/index.js', {
     },
 });
 
-// The middleware starts an hourly session-cleanup interval at import; let it not keep the
+// The middleware starts a session-cleanup interval at import; let it not keep the
 // test process alive.
 const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); timer.unref?.(); return timer; };

@@ -23,10 +23,10 @@ const ranOutRecorded = new Set();
 /**
  * Every session delete goes through here. A session whose procedure mode has run out
  * records procedure_mode_end / ran_out as it goes, however it ends: a request after the
- * end time, the token expiring with it, the page's own sign-out, or the hourly sweep
- * (browser closed). Concurrent deletes of one session (the page's sign-out and a request
+ * end time, the token expiring with it, the page's own sign-out, or the expired-session
+ * cleanup (page asleep or closed). Concurrent deletes of one session (the page's sign-out and a request
  * at the end time) both get the row back from Payload, so each session id is recorded once
- * (one backend process). Returns rows deleted.
+ * (one backend process). Returns the deleted rows.
  */
 async function deleteWhere(where) {
     const result = await client().delete({ collection: COLLECTION, where, depth: 0 });
@@ -39,7 +39,7 @@ async function deleteWhere(where) {
             recordAuthEvent({ event: 'procedure_mode_end', provider: getAuthProviderName(), userId: row.user_id, detail: 'ran_out' });
         }
     }
-    return docs.length;
+    return docs;
 }
 
 export async function insertSession({
@@ -112,9 +112,14 @@ export function clearSessionProcedure(id) {
     return update;
 }
 
+const countDeleted = (where) => deleteWhere(where).then((rows) => rows.length);
+
 /** Returns how many rows were deleted. */
-export const deleteSessionByJti = (tokenJti) => deleteWhere({ token_jti: { equals: String(tokenJti) } });
-export const deleteSessionsByKcSid = (kcSid) => deleteWhere({ kc_sid: { equals: String(kcSid) } });
-export const deleteSessionsByUser = (userId) => deleteWhere({ user_id: { equals: String(userId) } });
-export const deleteExpiredSessions = (now = Date.now()) =>
-    deleteWhere({ expires_at: { less_than: new Date(now).toISOString() } });
+export const deleteSessionByJti = (tokenJti) => countDeleted({ token_jti: { equals: String(tokenJti) } });
+export const deleteSessionsByKcSid = (kcSid) => countDeleted({ kc_sid: { equals: String(kcSid) } });
+export const deleteSessionsByUser = (userId) => countDeleted({ user_id: { equals: String(userId) } });
+/** Deletes sessions past their end (12 h, or procedure mode over); returns their Keycloak session ids. */
+export async function deleteExpiredSessions(now = Date.now()) {
+    const rows = await deleteWhere({ expires_at: { less_than: new Date(now).toISOString() } });
+    return rows.map((row) => row.kc_sid).filter(Boolean);
+}

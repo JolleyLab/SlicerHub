@@ -75,6 +75,10 @@ services:
       - CASE_INVITE_TTL_DAYS=${CASE_INVITE_TTL_DAYS:-7}
       # SlicerWeb deploy key (SSH). Set to /run/secrets/slicerweb/slicerweb-deploy-key when key is placed in .secrets/.
       - SLICERWEB_DEPLOY_KEY_PATH=${SLICERWEB_DEPLOY_KEY_PATH:-}
+      # In .env, SLICERWEB_*_DIR are host folders (mounted above); env_file would also hand them to
+      # the backend, which would then write outside the mounts. Pin the backend to the mount points.
+      - SLICERWEB_STABLE_DIR=/app/data/slicerweb-stable
+      - SLICERWEB_LATEST_DIR=/app/data/slicerweb-latest
     depends_on:
       - mailpit
     networks:
