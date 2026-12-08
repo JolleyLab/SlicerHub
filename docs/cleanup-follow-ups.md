@@ -24,7 +24,14 @@ All direct npm dependencies of `backend`, `dev` and `payload-admin` are MIT, ISC
 
 - **Unused frontend messages:** about 56 keys in `dev/i18n/locales/en.js` (mostly settings, files, groups, auth and cases; checked 2026-12-01) have no literal `t('…')` caller. Some may be shown by key from server error codes, so check each before deleting. Keys built at run time (`notifications.*`, `workflows.*`, `api.*`) weren't counted.
 - **`dev/index.html` has no viewport meta tag:** phones get the 980 px desktop layout.
-- **`.env`:** `DIRECTUS_TOKEN` is still set locally and nothing reads it any more.
+
+## Cookies and privacy notice
+
+SlicerHub sets only sign-in cookies: the session (`token`, `httpOnly`, ends with the session), one per sign-in in progress (`sh_oidc_tx_*`, 30 minutes, path `/api/auth`), and Keycloak's own on `/sso/`. They're strictly necessary for a service the person asked for, which in the EU/UK (and broadly in Canada) means no consent banner or opt-out is required, but they should be listed with their purpose in a privacy or cookie notice. Confirm with the institution's privacy office; not legal advice.
+
+- **Add a cookie list to the privacy notice** (with Keycloak's login events: IP address and client, kept 30 days; see `docs/auth.md`).
+- **Keep it that way:** anything that isn't strictly necessary (analytics, preferences) goes in local storage or behind consent, not in a new cookie.
+- **Test sign-in on mobile Safari once.** Its tracking prevention caps cookies written by page scripts and blocks third-party ones; ours are first-party and server-set, so they shouldn't be affected. "Block All Cookies" stops any sign-in, ours included.
 
 ## Cookies and privacy notice
 

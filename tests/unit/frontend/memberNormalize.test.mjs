@@ -8,11 +8,11 @@ describe('normalizeMember', () => {
             id: 'abc-123',
             email: 'user@example.com',
             username: 'User',
-            avatarUrl: '/api/directus/users/abc-123/avatar',
+            avatarUrl: '/api/users/abc-123/avatar',
             role: 'collaborator',
             locked: false
         });
-        assert.equal(result.avatarUrl, '/api/directus/users/abc-123/avatar');
+        assert.equal(result.avatarUrl, '/api/users/abc-123/avatar');
     });
 
     it('sets avatarUrl to null when not provided', () => {
