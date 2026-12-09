@@ -95,14 +95,18 @@ async function getPlatformAdminSubs() {
     return new Set(lists.flat().map(u => u.id));
 }
 
-async function getNameSharingSubs(kcSubs) {
+/**
+ * Which of these people turned off "Allow others to find you by name". Asks for the opted-out
+ * ones because the setting is on by default: someone who never saved preferences has no row.
+ */
+async function getUnfindableSubs(kcSubs) {
     if (!kcSubs.length) return new Set();
     const result = await getPayloadClient().find({
         collection: 'user-preferences',
         where: {
             and: [
                 { keycloak_sub: { in: kcSubs } },
-                { share_name_in_groups: { equals: true } },
+                { findable_by_name: { equals: false } },
             ],
         },
         limit: kcSubs.length,
@@ -115,9 +119,9 @@ async function getNameSharingSubs(kcSubs) {
  * Which of a group's members the viewer may see by name (hover text on the
  * group's row). Org/site admins see everyone, with email, so they can audit
  * membership; a group's own managers see everyone, as on the group page.
- * Anyone else sees only group managers, org/site admins, and members who
- * turned on "Share my name" — the rest are just counted, so a case admin
- * linking a generic group ("Students") doesn't learn every member.
+ * Anyone else sees group managers, org/site admins, and members who haven't
+ * turned off "Allow others to find you by name" — the rest are just counted, so a case
+ * admin linking a generic group ("Students") doesn't learn who opted out.
  */
 function makeGroupMemberDescriber(req) {
     const viewerSub = req.user.keycloakSub;
@@ -132,11 +136,11 @@ function makeGroupMemberDescriber(req) {
         const seesAll = platformAdminViewer || all.some(m => m.kcSub === viewerSub && m.canManageGroup);
         if (!seesAll) {
             adminSubsPromise ??= getPlatformAdminSubs();
-            const [adminSubs, sharing] = await Promise.all([
+            const [adminSubs, unfindable] = await Promise.all([
                 adminSubsPromise,
-                getNameSharingSubs(all.map(m => m.kcSub)),
+                getUnfindableSubs(all.map(m => m.kcSub)),
             ]);
-            visible = all.filter(m => m.canManageGroup || adminSubs.has(m.kcSub) || sharing.has(m.kcSub));
+            visible = all.filter(m => m.canManageGroup || adminSubs.has(m.kcSub) || !unfindable.has(m.kcSub));
         }
 
         const members = await Promise.all(visible.map(async (m) => {

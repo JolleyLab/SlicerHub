@@ -195,8 +195,10 @@ export const UserPreferences = {
             defaultValue: 'default',
         },
         { name: 'notify_registration_approval', type: 'checkbox', defaultValue: true },
-        // Show my name in group member lists (e.g. when a case admin reviews a group), even as a regular member
-        { name: 'share_name_in_groups',         type: 'checkbox', defaultValue: false },
+        // Found by name when people add collaborators, and named in group member lists (e.g. when a
+        // case admin reviews a group). On unless turned off; no row or null counts as on. Exact-email
+        // lookup works regardless.
+        { name: 'findable_by_name',             type: 'checkbox', defaultValue: true },
         { name: 'activity_filters', type: 'json' },
     ],
 };

@@ -381,7 +381,7 @@ Fields removed on the way (into `RETIRED_SCHEMA` first): `case_workflows.approve
 
 - a per-person limit on workflows, or on public ones, and rate limits on create and publish;
 - a way to report a workflow, and to hide or unpublish it (for example from the Payload admin);
-- showing who published a workflow, which needs the same opt-in as names elsewhere (`share_name_in_groups`); today public workflows show no author, by design;
+- showing who published a workflow, which needs the same opt-in as names elsewhere (`findable_by_name`); today public workflows show no author, by design;
 - a sort that isn't just alphabetical (recent, or most used), so the first page can't be claimed by naming.
 
 **Stacking: always-included extensions.** A launch is one viewer plus at most one workflow; workflows don't stack, because extensions combine but start modules don't (only one module can open first). For now, a case that always wants an extension (e.g. SlicerHeart in a cardiac case) gets it by including it in each of its workflows. If that becomes common, Case Settings could gain **"Always include these extensions"**: installed on every launch in the case, with or without a workflow, and never setting a start module, so the chosen workflow's startup configuration still decides where Slicer opens. The launch then merges two lists (the case's and the workflow's), each viewer checks the case's extensions too (one it lacks is left out, and the launch says so), and nothing about workflows or the menu changes. Free multi-select of workflows is not planned: it would need a "primary" workflow whenever two set a start module, and it makes the menu much harder for non-technical users.
