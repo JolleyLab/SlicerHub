@@ -120,6 +120,34 @@ test('a group invite names the group as the invitee', async () => {
     assert.equal(event.inviteeName, 'Radiology Team');
 });
 
+test("an invite to an existing account names the person, not their email; a signup invite's email is only for admins and its sender", async () => {
+    roleMap = { c1: 'collaborator' };
+    users['kc-anna'] = { username: 'anna@x.org', firstName: 'Anna', lastName: 'Lee' };
+    const payload = fakePayload({
+        cases: [],
+        'case-invites': [
+            { id: 'i1', kind: 'existing', keycloak_user_id: 'kc-anna', case: 'c1', invitee_email: 'anna@x.org', role: 'read_only', createdAt: '2026-09-25T10:00:00.000Z' },
+            { id: 'i2', kind: 'signup', case: 'c1', invitee_email: 'new@x.org', role: 'read_only', createdAt: '2026-09-25T09:00:00.000Z' },
+        ],
+        'case-comments': [],
+        attachments: []
+    });
+    const [existing, signup] = await listRecentActivityKC({ kcSub: ME, payload });
+    assert.equal(existing.inviteeName, 'Anna Lee');
+    assert.equal(existing.inviteeEmail, null);
+    // A collaborator who didn't send it: no email.
+    assert.equal(signup.inviteeName, null); // the client says "someone"
+    assert.equal(signup.inviteeEmail, null);
+
+    // The case's admin, and a platform admin, see the email they also see in the invite lists.
+    roleMap = { c1: 'admin' };
+    const [, asAdmin] = await listRecentActivityKC({ kcSub: ME, payload });
+    assert.equal(asAdmin.inviteeName, 'new@x.org');
+    roleMap = { c1: 'collaborator' };
+    const [, asPlatformAdmin] = await listRecentActivityKC({ kcSub: ME, payload, seesAllEmails: true });
+    assert.equal(asPlatformAdmin.inviteeEmail, 'new@x.org');
+});
+
 test('a sent invite is one event; an invite missing createdAt contributes nothing', async () => {
     roleMap = { c1: 'admin' };
     users['inviter-1'] = { firstName: 'Mara', lastName: 'Ortiz' };
@@ -159,7 +187,7 @@ test('the inviter is recognised as the current user without a KC lookup', async 
 
 test('comments skip the viewer\'s own and are truncated to 200 characters', async () => {
     roleMap = { c1: 'admin' };
-    users['author-1'] = { username: 'drsmith' };
+    users['author-1'] = { username: 'dana.smith@x.org', firstName: 'Dana', lastName: 'Smith' };
     const longBody = 'x'.repeat(250);
     const payload = fakePayload({
         cases: [],
@@ -174,7 +202,7 @@ test('comments skip the viewer\'s own and are truncated to 200 characters', asyn
     const events = await listRecentActivityKC({ kcSub: ME, payload });
     assert.equal(events.length, 1);
     assert.equal(events[0].type, ACTIVITY_TYPES.COMMENT_POSTED);
-    assert.equal(events[0].actorName, 'drsmith');
+    assert.equal(events[0].actorName, 'Dana Smith'); // never the username, which is an email
     assert.equal(events[0].commentBody.length, 200);
 });
 

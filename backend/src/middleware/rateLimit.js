@@ -30,13 +30,17 @@ function pruneExpired() {
 // unref: pruning never keeps the process alive on its own (shutdown, tests).
 setInterval(pruneExpired, 60 * 1000).unref();
 
-/** `messageKey` (optional): the catalog key of `message`, sent to the browser with it. */
+/**
+ * `messageKey` (optional): the catalog key of `message`, sent to the browser with it.
+ * `onLimitReached(req)` (optional): called once per key per window, on the first refused request.
+ */
 export function createRateLimiter({
     windowMs,
     max,
     messageKey = null,
     message = msg(messageKey || 'rate_limit.generic'),
-    getKey
+    getKey,
+    onLimitReached = null
 }) {
     if (!Number.isInteger(windowMs) || windowMs <= 0) {
         throw new Error('createRateLimiter requires a positive integer windowMs');
@@ -60,6 +64,7 @@ export function createRateLimiter({
         counters.set(key, existing);
 
         if (existing.count > max) {
+            if (existing.count === max + 1 && onLimitReached) onLimitReached(req);
             const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
             res.set('Retry-After', String(retryAfterSeconds));
             return next(new TooManyRequestsError(message, null, messageKey));
@@ -67,6 +72,26 @@ export function createRateLimiter({
 
         return next();
     };
+}
+
+/**
+ * One limiter per window (e.g. per minute and per hour) for one action, counted per signed-in
+ * user rather than per IP, so people behind a shared campus or VPN address don't share a limit.
+ * Must come after authenticateToken. `windows`: [{ windowMs, max }].
+ *
+ * Reaching a limit is logged once per person per window, by account id only: never the
+ * request's content (search terms, emails) or IP.
+ */
+export function perUserRateLimits(action, windows, messageKey) {
+    const who = (req) => req.user?.keycloakSub || req.user?.id;
+    return windows.map(({ windowMs, max }) => createRateLimiter({
+        windowMs,
+        max,
+        messageKey,
+        getKey: (req) => `${action}:${windowMs}:${who(req)}`,
+        onLimitReached: (req) => console.warn(
+            `[rate-limit] ${action}: ${max} per ${Math.round(windowMs / 1000)}s reached by account ${who(req)}`),
+    }));
 }
 
 export function getRateLimitClientIp(req) {

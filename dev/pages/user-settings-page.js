@@ -520,6 +520,7 @@ export class UserSettingsPage extends LitElement {
                                                     >${t('settings.avatarRemove')}</button>
                                                 ` : ''}
                                             </div>
+                                            <p class="avatar-hint">${t('settings.avatarVisibility')}</p>
                                             ${this.avatarError ? html`<p class="avatar-error">${this.avatarError}</p>` : ''}
                                         </div>
                                     </div>

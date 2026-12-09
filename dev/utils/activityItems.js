@@ -32,7 +32,7 @@ export function eventToActivity(event) {
         category: 'collaboration',
         title: t(sent ? 'home.activity.inviteSentTitle' : 'home.activity.inviteApprovedTitle', {
             actor: event.actorIsMe ? t('home.activity.you') : (event.actorName || t('home.activity.someone')),
-            invitee: event.inviteeName || event.inviteeEmail,
+            invitee: event.inviteeName || event.inviteeEmail || t('home.activity.someoneLower'),
             case: event.caseTitle || t('home.invite.untitledCase')
         }),
         detail: t('home.card.asRole', { role: roleLabel(event.proposedRole) }),

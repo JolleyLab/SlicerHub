@@ -159,7 +159,9 @@ app.use(cookieParser());
 app.use(cors({
     origin: config.server.corsOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-    credentials: true
+    credentials: true,
+    // Rate-limited replies say when to retry; the browser can only read it when exposed.
+    exposedHeaders: ["Retry-After"]
 }));
 
 // Register authentication routes

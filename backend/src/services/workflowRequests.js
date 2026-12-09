@@ -9,7 +9,8 @@ import { getPayloadClient } from '../payload/index.js';
 import { NotFoundError } from '../utils/errors.js';
 import { isDocId } from '../utils/validation.js';
 import { getCaseRoleForSub } from '../utils/caseAccess.js';
-import { getKeycloakUser, kcDisplayName } from './keycloakAdmin.js';
+import { getKeycloakUser } from './keycloakAdmin.js';
+import { displayNameWithoutEmail } from './personPrivacy.js';
 import { createNotification } from './notifications.js';
 import { WORKFLOWS, CASE_WORKFLOWS, REQUEST_STATUS, VISIBILITY, findAll, findEvery, copyDiffers } from './workflows.js';
 
@@ -111,7 +112,8 @@ async function stillMembers(subs, caseDoc) {
     return subs.filter((_, i) => canRequest(roles[i]));
 }
 
-const displayName = async (sub) => kcDisplayName(await getKeycloakUser(sub).catch(() => null)) || null;
+/** Never the email: case admins seeing requests aren't necessarily platform admins. */
+const displayName = async (sub) => displayNameWithoutEmail(await getKeycloakUser(sub).catch(() => null)) || null;
 
 /**
  * Pending rows as admins see them, with requester names. A request nobody in the case is

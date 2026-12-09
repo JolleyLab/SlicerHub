@@ -1,9 +1,9 @@
 import { LitElement, html, css } from 'lit-element';
-import { avatarCircleStyles } from '../styles/avatar.js';
 import { collapsibleStyles, collapsibleTitle } from '../styles/collapsible.js';
 import { phoneMedia } from '../styles/breakpoints.js';
 import { initializeTheme } from './theme.js';
 import { t } from '../i18n/index.js';
+import './user-avatar.js';
 
 /**
  * Reusable comments list + optional compose box (chat-style).
@@ -25,7 +25,7 @@ import { t } from '../i18n/index.js';
  */
 export class CommentsPanel extends LitElement {
     static get styles() {
-        return [avatarCircleStyles, collapsibleStyles, css`
+        return [collapsibleStyles, css`
             :host {
                 display: flex;
                 flex-direction: column;
@@ -127,27 +127,8 @@ export class CommentsPanel extends LitElement {
                 max-width: min(100%, 520px);
             }
 
-            .avatar {
-                width: 36px;
-                height: 36px;
-                font-size: 0.72rem;
-                font-weight: 700;
-                letter-spacing: 0.02em;
-                /* Light initials on dark fills — keeps ≥4.5:1 in both themes. */
-                color: #f5f6fb;
-                background: #2c3878;
-                border: 1px solid color-mix(in srgb, var(--color-border) 55%, transparent);
-                flex-shrink: 0;
-            }
-
-            .avatar.tone-a { background: #2c3878; color: #f5f6fb; }
-            .avatar.tone-b { background: #1e5a72; color: #f5f6fb; }
-            .avatar.tone-c { background: #3d2f6e; color: #f5f6fb; }
-
-            :host-context([data-theme='light']) .avatar,
-            :host-context([data-theme='light']) .avatar.tone-a { background: #074174; color: #ecf4f9; }
-            :host-context([data-theme='light']) .avatar.tone-b { background: #0f5f86; color: #ecf4f9; }
-            :host-context([data-theme='light']) .avatar.tone-c { background: #1a3d6e; color: #ecf4f9; }
+            user-avatar.author { --user-avatar-size: 36px; --user-avatar-font: 0.72rem; }
+            user-avatar.mention { --user-avatar-size: 26px; --user-avatar-font: 0.7rem; }
 
             .bubble {
                 border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg) var(--radius-lg);
@@ -326,33 +307,6 @@ export class CommentsPanel extends LitElement {
                 outline-offset: -2px;
             }
 
-            .mention-avatar {
-                flex-shrink: 0;
-                width: 26px;
-                height: 26px;
-                border-radius: 50%;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                font-size: 0.7rem;
-                font-weight: 700;
-                color: #f5f6fb;
-                background: #2c3878;
-                overflow: hidden;
-            }
-
-            .mention-avatar img {
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                border-radius: 50%;
-            }
-
-            :host-context([data-theme='light']) .mention-avatar {
-                background: #074174;
-                color: #ecf4f9;
-            }
-
             .primary-button {
                 border: 1px solid transparent;
                 border-radius: 6px;
@@ -416,7 +370,6 @@ export class CommentsPanel extends LitElement {
             _mentionQuery: { type: String },
             /** keyboard-selected index in the dropdown */
             _mentionIndex: { type: Number },
-            _failedAvatars: { type: Object, state: true }
         };
     }
 
@@ -425,7 +378,6 @@ export class CommentsPanel extends LitElement {
         initializeTheme();
         this.comments = [];
         this.collaborators = [];
-        this._failedAvatars = new Set();
         this.title = t('comments.title');
         this.emptyMessage = t('comments.empty');
         this.placeholder = t('comments.placeholder');
@@ -458,24 +410,6 @@ export class CommentsPanel extends LitElement {
 
     authorName(comment) {
         return comment?.author?.name || t('comments.unknownAuthor');
-    }
-
-    authorInitials(name) {
-        const parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
-        if (parts.length === 0) return '?';
-        if (parts.length === 1) return parts[0][0].toUpperCase();
-        return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
-    }
-
-    authorTone(name) {
-        const raw = String(name || '');
-        let hash = 0;
-        for (let i = 0; i < raw.length; i += 1) {
-            hash = ((hash << 5) - hash) + raw.charCodeAt(i);
-            hash |= 0;
-        }
-        const tones = ['tone-a', 'tone-b', 'tone-c'];
-        return tones[Math.abs(hash) % tones.length];
     }
 
     formatCommentDate(iso) {
@@ -616,13 +550,8 @@ export class CommentsPanel extends LitElement {
         const name = this.authorName(comment);
         return html`
             <div class="comment-row">
-                <div class="avatar ${comment.author?.avatarUrl && !this._failedAvatars.has(comment.author_id) ? '' : this.authorTone(name)}" aria-hidden="true">
-                    ${comment.author?.avatarUrl && !this._failedAvatars.has(comment.author_id)
-                        ? html`<img src=${comment.author.avatarUrl} alt="" @error=${() => {
-                            this._failedAvatars = new Set([...this._failedAvatars, comment.author_id]);
-                          }}>`
-                        : this.authorInitials(name)}
-                </div>
+                <user-avatar class="author" .avatarUrl=${comment.author?.avatarUrl || ''} .name=${name}
+                    .colorKey=${comment.author_id || ''}></user-avatar>
                 <div class="bubble">
                     <div class="comment-header">
                         <span class="comment-author">${name}</span>
@@ -653,11 +582,7 @@ export class CommentsPanel extends LitElement {
                             @click=${() => this._insertMention(c) /* mouse, and Enter/Space after tabbing here */}
                             @focus=${() => { this._mentionIndex = i; }}
                         >
-                            <span class="mention-avatar ${c.avatarUrl ? '' : this.authorTone(c.name)}" aria-hidden="true">
-                                ${c.avatarUrl
-                                    ? html`<img src=${c.avatarUrl} alt="" @error=${(e) => { e.target.style.display = 'none'; e.target.nextElementSibling.style.display = ''; }}><span style="display:none">${this.authorInitials(c.name)}</span>`
-                                    : this.authorInitials(c.name)}
-                            </span>
+                            <user-avatar class="mention" .avatarUrl=${c.avatarUrl || ''} .name=${c.name} .colorKey=${c.id}></user-avatar>
                             ${c.name}
                         </button>
                     </li>

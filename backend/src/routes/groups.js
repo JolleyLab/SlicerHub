@@ -5,8 +5,10 @@ import config from '../config/index.js';
 import { ValidationError, NotFoundError, ConflictError, ForbiddenError } from '../utils/errors.js';
 import { msg } from '../i18n/index.js';
 import { getPayloadClient } from '../payload/index.js';
-import { findUserByEmail, getKeycloakUser, kcDisplayName } from '../services/keycloakAdmin.js';
+import { getKeycloakUser, kcDisplayName } from '../services/keycloakAdmin.js';
 import { avatarUrlFor } from '../services/avatars.js';
+import { findPersonToAdd, contactDetailsFor, isPlatformAdmin } from '../services/userDirectory.js';
+import { addByEmailLimits } from '../middleware/userLookupLimits.js';
 import { CAPABILITIES } from '../services/groupCapabilities.js';
 import { removeGroupFromAllCases } from '../services/caseGroupAccess.js';
 import {
@@ -36,9 +38,16 @@ async function enrichMember(m) {
         email: kcUser?.email || '',
         firstName: kcUser?.firstName || '',
         lastName: kcUser?.lastName || '',
+        preferredName: kcUser?.preferredName || '',
         displayName: kcUser ? kcDisplayName(kcUser) : m.kcSub,
         avatarUrl: kcUser ? await avatarUrlFor(m.kcSub) : null,
     };
+}
+
+/** enrichMember, then with emails removed unless the viewer may see them (contactDetailsFor). */
+function enrichMemberFor(req) {
+    const forViewer = contactDetailsFor(req, (m) => m.kcSub);
+    return async (m) => forViewer(await enrichMember(m));
 }
 
 // Throws if removing memberId would leave a capability group with zero members.
@@ -148,7 +157,7 @@ export default function groupRoutes(app) {
             const isMember = memberships.some(m => String(m.group.id) === req.params.groupId);
             if (!isMember) throw new NotFoundError(msg('groups.not_found'), null, 'groups.not_found');
             const group = await getGroup(req.params.groupId);
-            const enriched = await Promise.all((group?.members ?? []).map(enrichMember));
+            const enriched = await Promise.all((group?.members ?? []).map(enrichMemberFor(req)));
             res.json({ data: enriched });
         })
     );
@@ -165,7 +174,7 @@ export default function groupRoutes(app) {
             }
             const group = await getGroup(req.params.groupId);
             if (!group) throw new NotFoundError(msg('groups.not_found'), null, 'groups.not_found');
-            group.members = await Promise.all(group.members.map(enrichMember));
+            group.members = await Promise.all(group.members.map(enrichMemberFor(req)));
             res.json({ data: group });
         })
     );
@@ -185,17 +194,17 @@ export default function groupRoutes(app) {
         })
     );
 
-    // --- Group manager: add a member by email ---
+    // --- Group manager: add a member by email, or by account id (found by name search) ---
     app.post('/api/my-groups/:groupId/members',
         authenticateToken,
+        ...addByEmailLimits,
         asyncHandler(async (req, res) => {
             await assertGroupManager(req, req.params.groupId);
-            const { email } = req.body || {};
-            const user = email ? await findUserByEmail(String(email).trim()) : null;
+            const user = await findPersonToAdd(req.body || {}, { includeUnfindable: isPlatformAdmin(req) });
             if (!user) throw new NotFoundError(msg('groups.user_not_found'), null, 'groups.user_not_found');
             try {
                 const member = await addGroupMember(req.params.groupId, user.id);
-                const enriched = await enrichMember(member);
+                const enriched = await enrichMemberFor(req)(member);
                 res.status(201).json({ data: enriched });
             } catch (err) {
                 if (err.code === 'ALREADY_MEMBER') {
@@ -217,7 +226,7 @@ export default function groupRoutes(app) {
                 throw new ValidationError(msg('groups.cannotRemoveOwnManage'), null, 'groups.cannotRemoveOwnManage');
             }
             const member = await updateGroupMember(req.params.memberId, { canManageGroup });
-            const enriched = await enrichMember(member);
+            const enriched = await enrichMemberFor(req)(member);
             res.json({ data: enriched });
         })
     );
@@ -265,7 +274,7 @@ export default function groupRoutes(app) {
         asyncHandler(async (req, res) => {
             const group = await getGroup(req.params.id);
             if (!group) throw new NotFoundError(msg('groups.not_found'), null, 'groups.not_found');
-            group.members = await Promise.all(group.members.map(enrichMember));
+            group.members = await Promise.all(group.members.map(enrichMemberFor(req)));
             res.json({ data: group });
         })
     );
@@ -312,22 +321,23 @@ export default function groupRoutes(app) {
         })
     );
 
-    // --- Add a member by email ---
+    // --- Add a member by email, or by account id (found by name search) ---
     app.post('/api/admin/groups/:id/members',
         authenticateToken,
         ...requireOrgAdmin,
+        ...addByEmailLimits,
         asyncHandler(async (req, res) => {
-            const { email } = req.body || {};
-            if (!email) {
+            const { email, userId } = req.body || {};
+            if (!email && !userId) {
                 throw new ValidationError(msg('groups.user_id_required'), null, 'groups.user_id_required');
             }
-            const user = await findUserByEmail(String(email).trim());
+            const user = await findPersonToAdd({ email, userId }, { includeUnfindable: isPlatformAdmin(req) });
             if (!user) {
                 throw new NotFoundError(msg('groups.user_not_found'), null, 'groups.user_not_found');
             }
             try {
                 const member = await addGroupMember(req.params.id, user.id);
-                const enriched = await enrichMember(member);
+                const enriched = await enrichMemberFor(req)(member);
                 res.status(201).json({ data: enriched });
             } catch (err) {
                 if (err.code === 'ALREADY_MEMBER') {
@@ -350,7 +360,7 @@ export default function groupRoutes(app) {
                 throw new ValidationError(msg('groups.cannotRemoveOwnManage'), null, 'groups.cannotRemoveOwnManage');
             }
             const member = await updateGroupMember(req.params.memberId, { canManageGroup });
-            const enriched = await enrichMember(member);
+            const enriched = await enrichMemberFor(req)(member);
             res.json({ data: enriched });
         })
     );

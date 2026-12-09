@@ -54,12 +54,12 @@ export async function updateMyGroup(groupId, updates) {
     return data.data;
 }
 
-export async function addMyGroupMember(groupId, { email } = {}) {
+export async function addMyGroupMember(groupId, { email, userId } = {}) {
     const response = await fetch(`${API_URL}/api/my-groups/${encodeURIComponent(groupId)}/members`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
+        body: JSON.stringify(userId ? { userId } : { email })
     });
     const data = await parseJson(response);
     if (!response.ok) throwApiError(response, data, 'Failed to add member');
@@ -142,12 +142,12 @@ export async function deleteAdminGroup(id) {
     return data;
 }
 
-export async function addGroupMember(groupId, { email } = {}) {
+export async function addGroupMember(groupId, { email, userId } = {}) {
     const response = await fetch(`${API_URL}/api/admin/groups/${encodeURIComponent(groupId)}/members`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
+        body: JSON.stringify(userId ? { userId } : { email })
     });
     const data = await parseJson(response);
     if (!response.ok) throwApiError(response, data, 'Failed to add member');
