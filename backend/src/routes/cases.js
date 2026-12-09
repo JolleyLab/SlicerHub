@@ -7,7 +7,8 @@ import storage from '../storage/index.js';
 import { attachmentOpenFlags } from '../utils/attachmentFlags.js';
 import { assertCaseAccess, buildCaseRoleMap, getCaseRoleForSub, isSiteAdmin } from '../utils/caseAccess.js';
 import { removeAllGroupAccessForCase } from '../services/caseGroupAccess.js';
-import { getKeycloakUser, kcDisplayName } from '../services/keycloakAdmin.js';
+import { getKeycloakUser } from '../services/keycloakAdmin.js';
+import { displayNameWithoutEmail, isPlatformAdmin } from '../services/personPrivacy.js';
 import { avatarUrlFor } from '../services/avatars.js';
 import { listRecentActivityKC } from '../services/recentActivity.js';
 import { createNotification } from '../services/notifications.js';
@@ -208,7 +209,7 @@ export default function casesRoutes(app) {
             return res.json({ events: [] });
         }
         const limit = Math.min(Number(req.query.limit) || 20, 100);
-        const events = await listRecentActivityKC({ kcSub, limit, payload });
+        const events = await listRecentActivityKC({ kcSub, limit, payload, seesAllEmails: isPlatformAdmin(req) });
         res.set('Cache-Control', 'no-store');
         res.json({ events });
     }));
@@ -414,7 +415,7 @@ export default function casesRoutes(app) {
                 getKeycloakUser(sub),
                 authorSubs.has(sub) ? avatarUrlFor(sub) : null,
             ]);
-            if (user) nameMap[sub] = kcDisplayName(user) || null;
+            if (user) nameMap[sub] = displayNameWithoutEmail(user) || null; // never the email (username)
             avatarMap[sub] = avatarUrl;
         }));
 
@@ -459,7 +460,7 @@ export default function casesRoutes(app) {
 
         // Resolve author name so the frontend can display it immediately
         const kcUser = await getKeycloakUser(authorId);
-        const authorName = kcUser ? (kcDisplayName(kcUser) || null) : null;
+        const authorName = displayNameWithoutEmail(kcUser) || null;
 
         // Fire mention notifications for any @<kc-sub-uuid> patterns in the comment body
         const mentioned = new Set(mentionedSubs(body));
@@ -472,7 +473,7 @@ export default function casesRoutes(app) {
                 try {
                     const kcUser = await getKeycloakUser(sub);
                     if (kcUser) {
-                        const name = kcDisplayName(kcUser, sub);
+                        const name = displayNameWithoutEmail(kcUser) || msg('user_lookup.unnamed_member');
                         uuidNameMap.set(sub, name);
                     }
                 } catch { /* keep uuid on lookup failure */ }

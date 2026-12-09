@@ -12,7 +12,18 @@ export default {
         invalid_type: 'The picture must be a PNG, JPEG, GIF, WebP or HEIC image.'
     },
     rate_limit: {
-        generic: 'Too many requests'
+        generic: 'Too many requests',
+        user_lookup: 'Too many searches. Please wait a moment and try again.',
+        user_add: 'Too many people added by email. Please wait a moment and try again.'
+    },
+    user_lookup: {
+        name_too_short: 'Enter at least 3 letters of a name.',
+        not_found: 'That person could not be found.',
+        invite_pending: 'That person already has a pending invite.',
+        email_required: 'Enter a valid full email address.',
+        no_account: 'No account uses that email address.',
+        unnamed_member: 'Unnamed member',
+        list_changed: 'The people on this case changed while the list was open. Close it and open it again to see the current list.'
     },
     auth: {
         access_token_required: 'Access token required',
@@ -116,7 +127,7 @@ export default {
         name_required: 'Group name is required',
         not_found: 'Group not found',
         member_not_found: 'Member not found in this group',
-        user_not_found: 'No user found with that email address',
+        user_not_found: 'That person could not be found.',
         user_id_required: 'A user ID or email address is required',
         already_member: 'That user is already a member of this group',
         cannotRemoveOwnManage: 'You cannot remove your own manage permission',

@@ -479,7 +479,7 @@ export default function authRoutes(app) {
         if (req.body?.homeLayout !== undefined) patch.homeLayout = req.body.homeLayout;
         if (req.body?.slicerWebChannel !== undefined) patch.slicerWebChannel = req.body.slicerWebChannel;
         if (req.body?.notifyRegistrationApproval !== undefined) patch.notifyRegistrationApproval = req.body.notifyRegistrationApproval === true;
-        if (req.body?.shareNameInGroups !== undefined) patch.shareNameInGroups = req.body.shareNameInGroups === true;
+        if (req.body?.findableByName !== undefined) patch.findableByName = req.body.findableByName === true;
         if (req.body?.activityFilters !== undefined) patch.activityFilters = req.body.activityFilters;
 
         const { viewerModeChanged } = await import('../services/userPreferences.js');
