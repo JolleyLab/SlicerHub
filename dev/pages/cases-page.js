@@ -15,7 +15,7 @@ import { parseNodeIdsRepr, selectModulePython } from '../services/slicerBridgeUt
 import {
     listCases, getCaseAccess, createCase, updateCase, listAttachments, deleteAttachment,
     uploadCaseAttachment, openPayloadAttachmentFullSlicer, fetchPayloadAttachmentContent,
-    listCollaborators, inviteCollaborator, proposeGroupCollaborator, updateCollaborators, lookupCaseUser,
+    listCollaborators, inviteCollaborator, proposeGroupCollaborator, updateCollaborators, lookupCaseUser, searchPeopleByName,
     listComments, createComment,
     listCaseInvites, approveCaseInvite, rejectCaseInvite,
     savePayloadSlicerWebScene,
@@ -888,8 +888,9 @@ export class CasesPage extends LitElement {
             const data = await lookupCaseUser(email);
             return data.user;
         };
-        dialog.inviteFn = async ({ email, role }) => {
-            const data = await inviteCollaborator(caseRow.id, { email, role });
+        dialog.searchFn = searchPeopleByName;
+        dialog.inviteFn = async ({ email, userId, role }) => {
+            const data = await inviteCollaborator(caseRow.id, { email, userId, role });
             if (data.status === 'added') {
                 try {
                     const fresh = await listCollaborators(caseRow.id);
@@ -2789,7 +2790,7 @@ export class CasesPage extends LitElement {
                                 .filter((c, i, all) => c.id && c.type !== 'group' && all.findIndex((x) => x.id === c.id) === i)
                                 .map((c) => ({
                                     id:        c.id,
-                                    name:      c.displayName || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c.id,
+                                    name:      c.displayName || [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || t('people.unknownUser'),
                                     avatarUrl: c.avatarUrl || null,
                                 }))}
                             emptyMessage=${this.sessionMeta?.comments?.loaded === false
