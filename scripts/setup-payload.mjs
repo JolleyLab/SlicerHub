@@ -179,6 +179,9 @@ const RETIRED_SCHEMA = [
     // When the bell was last opened moved to its own collection (bell-state); it isn't a preference.
     'ALTER TABLE IF EXISTS user_preferences DROP COLUMN IF EXISTS bell_opened_at',
     'ALTER TABLE IF EXISTS user_preferences DROP COLUMN IF EXISTS preferences_saved',
+    // "Share my name in groups" (off by default) became "Allow others to find you by name"
+    // (findable_by_name, on by default); everyone starts with the new default.
+    'ALTER TABLE IF EXISTS user_preferences DROP COLUMN IF EXISTS share_name_in_groups',
     // Data the schema sync below would make ambiguous (e.g. SlicerWeb version 'stable' → Default).
     // Shared with the backend, which runs them itself before its own dev schema push.
     ...PRE_SYNC_DATA_MIGRATIONS,

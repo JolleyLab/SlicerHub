@@ -24,7 +24,7 @@ export const DEFAULT_USER_PREFERENCES = Object.freeze({
     homeLayout: DEFAULT_HOME_LAYOUT,
     slicerWebChannel: 'default',
     notifyRegistrationApproval: true,
-    shareNameInGroups: false,
+    findableByName: true,
     activityFilters: ['comment'],
 });
 
@@ -49,7 +49,7 @@ export function normalizeUserPreferences(input = {}) {
         homeLayout: normalizeHomeLayout(input?.homeLayout),
         slicerWebChannel,
         notifyRegistrationApproval: input?.notifyRegistrationApproval !== false,
-        shareNameInGroups: input?.shareNameInGroups === true,
+        findableByName: input?.findableByName !== false,
         activityFilters: normalizeActivityFilters(input?.activityFilters),
     };
 }
