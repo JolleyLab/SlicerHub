@@ -76,6 +76,10 @@ test('a failed sign-in goes back to the page it started from, with the error; ne
     for (const unsafe of ['https://evil.example/', '//evil.example', String.raw`/\evil`, undefined]) {
         assert.equal(oidc.withLoginError(unsafe, 'login_failed'), '/?login_error=login_failed', String(unsafe));
     }
+    // Dot segments that would leave "//evil.example" once the path is parsed stay on this site.
+    for (const sneaky of ['/.//evil.example', '/a/..//evil.example', '/././/evil.example/x']) {
+        assert.ok(!oidc.withLoginError(sneaky, 'login_failed').startsWith('//'), sneaky);
+    }
 });
 
 test('login redirects to Keycloak with PKCE S256, state, nonce and our callback', async () => {
