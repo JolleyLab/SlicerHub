@@ -3,6 +3,7 @@
 import { API_URL } from '../config.js';
 import { t } from '../i18n/index.js';
 import { readJson as parseJson } from './apiResponse.js';
+import { ACTIVITY_NOTIFICATION_CATEGORY } from '../utils/activityItems.js';
 
 function throwError(response, data, fallback) {
     const err = new Error(data?.error?.message || data?.message || fallback);
@@ -74,11 +75,11 @@ export async function dismissNotification(id) {
     return data;
 }
 
-/** Mention notifications only — convenience slice for home-page Recent activity. */
-export async function listMentionNotifications() {
+/** The notifications home-page shows in Recent activity (ACTIVITY_NOTIFICATION_CATEGORY). */
+export async function listActivityNotifications() {
     const data = await listNotifications();
     const all = Array.isArray(data.notifications) ? data.notifications : [];
-    return all.filter((n) => n.type === 'mention');
+    return all.filter((n) => ACTIVITY_NOTIFICATION_CATEGORY[n.type]);
 }
 
 /** Tell any open notification-bell to refetch. */

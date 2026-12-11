@@ -9,12 +9,24 @@ export { friendlyCasesError } from './apiResponse.js';
 
 const parseResponse = (res) => parseApiResponse(res);
 
-export async function listCases({ limit = 50 } = {}) {
-    const res = await fetch(`${API_URL}/api/cases?limit=${limit}`, {
+/** The user's cases, newest first; `subject` (an id): only that subject's. */
+export async function listCases({ limit = 50, subject } = {}) {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (subject) query.set('subject', String(subject));
+    const res = await fetch(`${API_URL}/api/cases?${query}`, {
         credentials: 'include',
         cache: 'no-store',
     });
     return parseResponse(res);
+}
+
+/** One case, annotated like the list (`myRole`, `canChangeSubject`): resolves to the case. */
+export async function getCase(caseId) {
+    const res = await fetch(`${API_URL}/api/cases/${encodeURIComponent(caseId)}`, {
+        credentials: 'include',
+        cache: 'no-store',
+    });
+    return (await parseResponse(res)).case;
 }
 
 /**
@@ -35,12 +47,13 @@ export async function getCaseAccess(caseId) {
     }
 }
 
-export async function createCase({ title, description, status } = {}) {
+/** `subjectId` (an existing subject) or `newSubject: true` to start the case with a subject. */
+export async function createCase({ title, description, status, subjectId, newSubject } = {}) {
     const res = await fetch(`${API_URL}/api/cases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title, description, status }),
+        body: JSON.stringify({ title, description, status, subjectId, newSubject }),
     });
     return parseResponse(res);
 }
@@ -118,6 +131,18 @@ export async function lookupCaseUser(email) {
 }
 
 /**
+ * Find people by the start of their first or last name (people dialog, groups page).
+ * Returns { users: [{ id, name, preferredName, domain, avatarUrl }], hasMore }: at most 5, best matches first. Never includes emails.
+ */
+export async function searchPeopleByName(name) {
+    const res = await fetch(
+        `${API_URL}/api/cases/search-users?name=${encodeURIComponent(name)}`,
+        { credentials: 'include', cache: 'no-store' }
+    );
+    return parseResponse(res);
+}
+
+/**
  * List collaborators on a case.
  * Returns { collaborators: [{ id, email, firstName, lastName, role }] }
  */
@@ -133,14 +158,15 @@ export async function listCollaborators(caseId) {
  * Invite a user to a case by email.
  * Returns { collaborator: { id, email, firstName, lastName, role } }
  */
-export async function inviteCollaborator(caseId, { email, role = 'collaborator' } = {}) {
+/** Invite by `email`, or by `userId` for someone found by name search. */
+export async function inviteCollaborator(caseId, { email, userId, role = 'collaborator' } = {}) {
     const res = await fetch(
         `${API_URL}/api/cases/${encodeURIComponent(caseId)}/invites`,
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ email, role }),
+            body: JSON.stringify(userId ? { userId, role } : { email, role }),
         }
     );
     return parseResponse(res);
@@ -183,7 +209,8 @@ export async function updateCollaborators(caseId, collaborators) {
 
 /**
  * List pending invites for a case.
- * Returns { invites: [{ id, kind, status, inviteeEmail, proposedRole }] }
+ * Returns { invites: [{ id, kind, status, inviteeName? | inviteeEmail?, proposedRole }] }
+ * (existing accounts by name, signup invites by email)
  */
 export async function getPendingCaseInvitesCount() {
     try {

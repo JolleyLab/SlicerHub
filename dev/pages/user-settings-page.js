@@ -38,7 +38,7 @@ export class UserSettingsPage extends LitElement {
             useSimplifiedViewer: { type: Boolean },
             slicerWebChannel: { type: String },
             notifyRegistrationApproval: { type: Boolean },
-            shareNameInGroups: { type: Boolean },
+            findableByName: { type: Boolean },
             activityFilters: { type: Array },
             saveState: { type: String },
             saveStatusMessage: { type: String },
@@ -91,7 +91,7 @@ export class UserSettingsPage extends LitElement {
         this.useSimplifiedViewer = prefs.useSimplifiedViewer;
         this.slicerWebChannel = prefs.slicerWebChannel ?? 'default';
         this.notifyRegistrationApproval = prefs.notifyRegistrationApproval !== false;
-        this.shareNameInGroups = prefs.shareNameInGroups === true;
+        this.findableByName = prefs.findableByName !== false;
         this.activityFilters = prefs.activityFilters ?? null;
     }
 
@@ -215,7 +215,7 @@ export class UserSettingsPage extends LitElement {
             this.useSimplifiedViewer = next.useSimplifiedViewer;
             this.slicerWebChannel = next.slicerWebChannel ?? 'default';
             this.notifyRegistrationApproval = next.notifyRegistrationApproval !== false;
-            this.shareNameInGroups = next.shareNameInGroups === true;
+            this.findableByName = next.findableByName !== false;
             this.activityFilters = next.activityFilters ?? null;
             this._prefsDirty = false;
         } catch (error) {
@@ -241,7 +241,7 @@ export class UserSettingsPage extends LitElement {
                 homeLayout: this.homeLayout,
                 slicerWebChannel: this.slicerWebChannel,
                 notifyRegistrationApproval: this.notifyRegistrationApproval,
-                shareNameInGroups: this.shareNameInGroups,
+                findableByName: this.findableByName,
                 activityFilters: this.activityFilters,
             }));
             await Promise.all(saves);
@@ -520,6 +520,7 @@ export class UserSettingsPage extends LitElement {
                                                     >${t('settings.avatarRemove')}</button>
                                                 ` : ''}
                                             </div>
+                                            <p class="avatar-hint">${t('settings.avatarVisibility')}</p>
                                             ${this.avatarError ? html`<p class="avatar-error">${this.avatarError}</p>` : ''}
                                         </div>
                                     </div>
@@ -553,12 +554,12 @@ export class UserSettingsPage extends LitElement {
                                     </div>
                                     <label class="checkbox-row">
                                         <input type="checkbox"
-                                            .checked=${this.shareNameInGroups}
-                                            @change=${(e) => { this.shareNameInGroups = e.target.checked; this._prefsDirty = true; }} />
+                                            .checked=${this.findableByName}
+                                            @change=${(e) => { this.findableByName = e.target.checked; this._prefsDirty = true; }} />
                                         <span>
-                                            ${t('settings.shareNameInGroups')}
+                                            ${t('settings.findableByName')}
                                             <span class="section-description" style="display:block;margin-top:2px">
-                                                ${t('settings.shareNameInGroupsHint')}
+                                                ${t('settings.findableByNameHint')}
                                             </span>
                                         </span>
                                     </label>

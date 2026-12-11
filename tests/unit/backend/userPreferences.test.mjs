@@ -37,3 +37,13 @@ test('garbage stored as preferences falls back to defaults instead of failing', 
         assert.equal(normalizeUserPreferences(raw).homeLayout.widgets.length, 3);
     }
 });
+
+test('being findable by name is on unless turned off with a real false, and other saves keep it', () => {
+    assert.equal(normalizeUserPreferences({}).findableByName, true);
+    assert.equal(normalizeUserPreferences({ findableByName: null }).findableByName, true);
+    assert.equal(normalizeUserPreferences({ findableByName: 'no' }).findableByName, true);
+    assert.equal(normalizeUserPreferences({ findableByName: false }).findableByName, false);
+    const optedOut = normalizeUserPreferences({ findableByName: false });
+    assert.equal(mergeUserPreferences(optedOut, { theme: 'dark' }).findableByName, false);
+    assert.equal(mergeUserPreferences(optedOut, { findableByName: true }).findableByName, true);
+});

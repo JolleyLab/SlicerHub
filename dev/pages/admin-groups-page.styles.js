@@ -229,8 +229,7 @@ export const adminGroupsStyles = css`
     .perm-row input[type="checkbox"] {
         cursor: pointer;
     }
-    .add-member-row { display: flex; gap: 8px; margin-top: 4px; }
-    .add-member-row input { flex: 1; }
+    person-finder { margin-top: 4px; }
 
     /* Role badge on member row (read-only members tab) */
     .role-badge {

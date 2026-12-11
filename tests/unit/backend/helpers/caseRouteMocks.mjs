@@ -45,6 +45,9 @@ mock.module(src('services/keycloakAdmin.js'), {
         getUserCaseRoleMap: async (sub) => Object.fromEntries(Object.entries(mocks.caseRoles)
             .filter(([key]) => key.startsWith(`${sub}:`))
             .map(([key, role]) => [key.slice(sub.length + 1), role])),
+        listCaseCollaborators: async (caseId) => Object.entries(mocks.caseRoles)
+            .filter(([key]) => key.endsWith(`:${caseId}`))
+            .map(([key, role]) => ({ id: key.slice(0, -(String(caseId).length + 1)), role })),
         getKeycloakUser: async (sub) => (mocks.names[sub] ? { preferredName: mocks.names[sub] } : null),
         kcDisplayName: (user, fallback = '') => user?.preferredName || fallback,
     },
@@ -53,6 +56,8 @@ mock.module(src('services/caseGroupAccess.js'), {
     namedExports: {
         getCaseRoleFromGroups: async () => null,
         getCaseRoleMapFromGroups: async () => ({}),
+        listGroupAccessForCase: async () => [],
+        removeAllGroupAccessForCase: async () => {},
     },
 });
 mock.module(src('services/notifications.js'), {

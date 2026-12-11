@@ -33,6 +33,7 @@ import caseCollaboratorsRoutes from "./routes/caseCollaborators.js";
 import workflowRoutes from "./routes/workflows.js";
 import caseWorkflowRoutes from "./routes/caseWorkflows.js";
 import caseWorkflowRequestRoutes from "./routes/caseWorkflowRequests.js";
+import subjectRoutes from "./routes/subjects.js";
 import { registerCaseTusRoute } from "./routes/caseTus.js";
 
 async function seedRegistrationReviewersGroup() {
@@ -159,7 +160,9 @@ app.use(cookieParser());
 app.use(cors({
     origin: config.server.corsOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-    credentials: true
+    credentials: true,
+    // Rate-limited replies say when to retry; the browser can only read it when exposed.
+    exposedHeaders: ["Retry-After"]
 }));
 
 // Register authentication routes
@@ -184,6 +187,7 @@ casesRoutes(app);
 workflowRoutes(app);     // /api/workflows
 caseWorkflowRoutes(app); // /api/cases/:id/workflows
 caseWorkflowRequestRoutes(app); // /api/cases/:id/workflows/requests…, /api/workflow-requests/pending
+subjectRoutes(app);      // /api/subjects, /api/cases/:id/subject
 
 // Payload TUS upload route — registered after Payload initializes.
 // Must happen before error handlers so Express can match it.

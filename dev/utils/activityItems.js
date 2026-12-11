@@ -32,7 +32,7 @@ export function eventToActivity(event) {
         category: 'collaboration',
         title: t(sent ? 'home.activity.inviteSentTitle' : 'home.activity.inviteApprovedTitle', {
             actor: event.actorIsMe ? t('home.activity.you') : (event.actorName || t('home.activity.someone')),
-            invitee: event.inviteeName || event.inviteeEmail,
+            invitee: event.inviteeName || event.inviteeEmail || t('home.activity.someoneLower'),
             case: event.caseTitle || t('home.invite.untitledCase')
         }),
         detail: t('home.card.asRole', { role: roleLabel(event.proposedRole) }),
@@ -43,11 +43,22 @@ export function eventToActivity(event) {
     };
 }
 
-/** Mention notification from /api/notifications → activity card shape. */
-export function mentionToActivity(notification) {
+/**
+ * Stored notifications that are Recent activity (things that happened, nothing to do), and their
+ * card category. A case leaving a subject (backend services/subjects.js) is news for the people
+ * who relied on the grouping, not a task.
+ */
+export const ACTIVITY_NOTIFICATION_CATEGORY = Object.freeze({
+    mention: 'mention',
+    subject_case_left: 'collaboration'
+});
+
+/** A notification from /api/notifications (one of the above) → activity card shape; its card opens the case. */
+export function notificationToActivity(notification) {
     return {
         id: `notif:${notification.id}`,
-        category: 'mention',
+        category: ACTIVITY_NOTIFICATION_CATEGORY[notification.type],
+        opensCase: true,
         title: notification.title || t('home.activity.mentionTitle'),
         detail: notification.body || null,
         at: notification.created_at,

@@ -51,6 +51,26 @@ export const Cases = {
         // Set once a case has its workflows set up (setup/workflowSeed.js): new cases at creation,
         // cases from before workflows by the one-off step. No default, so existing rows stay empty.
         { name: 'workflows_seeded', type: 'checkbox' },
+        // The person the case is about (Subjects, below); cases about the same person share one.
+        { name: 'subject', type: 'relationship', relationTo: 'subjects', index: true },
+    ],
+};
+
+/**
+ * A person (patient or research participant) that one or more cases are about, known only by a
+ * code SlicerHub generates (services/subjects.js). No names or other identifiers: sites keep the
+ * code alongside the patient's details in their own records. It has no access rules of its own:
+ * people see a subject through the cases of it they can see. One with no cases left is kept, so
+ * its code stays reserved and still means the same person in site records and the audit log.
+ */
+export const Subjects = {
+    slug: 'subjects',
+    admin: { useAsTitle: 'code' },
+    fields: [
+        { name: 'code', type: 'text', required: true, unique: true, index: true },
+        // Set when this subject was a duplicate merged into another and has no cases left: its code
+        // then leads to that one (services/subjects.js › currentSubjectId).
+        { name: 'merged_into', type: 'relationship', relationTo: 'subjects', index: true },
     ],
 };
 
@@ -195,8 +215,10 @@ export const UserPreferences = {
             defaultValue: 'default',
         },
         { name: 'notify_registration_approval', type: 'checkbox', defaultValue: true },
-        // Show my name in group member lists (e.g. when a case admin reviews a group), even as a regular member
-        { name: 'share_name_in_groups',         type: 'checkbox', defaultValue: false },
+        // Found by name when people add collaborators, and named in group member lists (e.g. when a
+        // case admin reviews a group). On unless turned off; no row or null counts as on. Exact-email
+        // lookup works regardless.
+        { name: 'findable_by_name',             type: 'checkbox', defaultValue: true },
         { name: 'activity_filters', type: 'json' },
     ],
 };
@@ -507,7 +529,7 @@ export const AuthAuditEvents = {
 
 /** Every collection, in one list for both Payload configs (backend + payload-admin). */
 export const ALL_COLLECTIONS = [
-    Users, Cases, Attachments, CaseComments, CaseInvites, CaseGroupAccess, UserPreferences,
+    Users, Cases, Subjects, Attachments, CaseComments, CaseInvites, CaseGroupAccess, UserPreferences,
     RegistrationRequests, Groups, GroupMembers, UserNotifications, Workflows, CaseWorkflows,
     CaseWorkflowRequesters, BellState, AppSessions, AuthAuditEvents,
 ];

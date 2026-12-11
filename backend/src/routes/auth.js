@@ -101,6 +101,7 @@ import { getPreferencesByKcSub, updatePreferencesByKcSub, hasCustomPreferences }
 import storage from '../storage/index.js';
 import { findAvatarKey, forgetAvatar } from '../services/avatars.js';
 import { IMAGE_MIME, sniffImageType, sendStoredImage } from '../utils/storedImage.js';
+import { canManageSubjects } from '../services/subjects.js';
 
 const avatarUpload = multer({
     storage: multer.memoryStorage(),
@@ -460,6 +461,8 @@ export default function authRoutes(app) {
             identity: { keycloakLinked: true },
             isOrgAdmin: accessPending ? false : isOrgAdmin,
             isRegistrationReviewer: accessPending ? false : isRegistrationReviewer,
+            // The Subjects admin page (services/subjects.js › canManageSubjects)
+            canManageSubjects: accessPending ? false : canManageSubjects(req),
             keycloakSub: kcSub,
         });
     }));
@@ -479,7 +482,7 @@ export default function authRoutes(app) {
         if (req.body?.homeLayout !== undefined) patch.homeLayout = req.body.homeLayout;
         if (req.body?.slicerWebChannel !== undefined) patch.slicerWebChannel = req.body.slicerWebChannel;
         if (req.body?.notifyRegistrationApproval !== undefined) patch.notifyRegistrationApproval = req.body.notifyRegistrationApproval === true;
-        if (req.body?.shareNameInGroups !== undefined) patch.shareNameInGroups = req.body.shareNameInGroups === true;
+        if (req.body?.findableByName !== undefined) patch.findableByName = req.body.findableByName === true;
         if (req.body?.activityFilters !== undefined) patch.activityFilters = req.body.activityFilters;
 
         const { viewerModeChanged } = await import('../services/userPreferences.js');

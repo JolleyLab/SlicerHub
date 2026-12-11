@@ -103,11 +103,15 @@ export function safeReturnTo(value) {
     return v.slice(0, 2048);
 }
 
-/** A failed sign-in goes back to the page it started from (relative paths only), with ?login_error. */
+/**
+ * A failed sign-in goes back to the page it started from (relative paths only), with ?login_error.
+ * Parsing resolves dot segments, so a safe "/.//evil.example" becomes the path "//evil.example",
+ * which a browser reads as another site: the rebuilt path keeps a single leading slash.
+ */
 export function withLoginError(returnTo, code) {
     const url = new URL(safeReturnTo(returnTo), 'http://app.invalid');
     url.searchParams.set('login_error', code);
-    return `${url.pathname}${url.search}${url.hash}`;
+    return `${url.pathname.replace(/^\/+/, '/')}${url.search}${url.hash}`;
 }
 
 // ── Login ─────────────────────────────────────────────────────────────────

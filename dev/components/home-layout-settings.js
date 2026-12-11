@@ -3,6 +3,7 @@ import { repeat } from 'lit-html/directives/repeat.js';
 import Sortable from 'sortablejs';
 import { t } from '../i18n/index.js';
 import './home-layout-thumbnail.js';
+import { visuallyHiddenStyles } from '../styles/visuallyHidden.js';
 import {
     HOME_WIDGETS,
     HOME_PRESETS,
@@ -251,17 +252,7 @@ export class HomeLayoutSettings extends LitElement {
                 outline-offset: var(--focus-ring-offset, 2px);
             }
 
-            .visually-hidden {
-                position: absolute;
-                width: 1px;
-                height: 1px;
-                margin: -1px;
-                padding: 0;
-                overflow: hidden;
-                clip: rect(0, 0, 0, 0);
-                white-space: nowrap;
-                border: 0;
-            }
+            ${visuallyHiddenStyles}
         `;
     }
 

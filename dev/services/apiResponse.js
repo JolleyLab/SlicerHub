@@ -3,7 +3,8 @@
  *
  *   readJson(response)                      the JSON body, or {} when there is none
  *   apiErrorText(error)                     the browser's own text for a keyed API error, or null
- *   apiError(response, data, fallback, opts) an Error with .status, .code and .payload (the body)
+ *   apiError(response, data, fallback, opts) an Error with .status, .code, .payload (the body) and
+ *                                           .retryAfter (seconds, from a 429's Retry-After)
  *   parseApiResponse(response, fallback)    the body of a successful response, else throws apiError
  *   apiRequest(path, { method, body })      fetch an /api path with the session cookie, then parseApiResponse
  *                                           (body: JSON, or FormData for uploads)
@@ -128,6 +129,8 @@ export function apiError(response, data, fallback, { friendly = false } = {}) {
     err.code = code;
     err.rawMessage = text;
     err.payload = data;
+    // Seconds until a rate-limited (429) request may be tried again.
+    err.retryAfter = Number(response.headers?.get?.('Retry-After')) || null;
     return err;
 }
 
