@@ -266,7 +266,7 @@ async function main() {
 
   Watch for: "Payload: initialized"
 
-  Payload's tables (cases and attachments, case invites, groups, registration
+  Payload's tables (cases, subjects and attachments, case invites, groups, registration
   requests, notifications, user preferences, workflows and case workflow
   approvals, the site announcement) are in place.
   ─────────────────────────────────────────────

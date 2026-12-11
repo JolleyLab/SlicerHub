@@ -20,6 +20,7 @@ import { noteSignOutReason } from './auth/login-form.js';
 import { takeInTabResult } from './services/keycloakPopup.js';
 import './pages/admin-registrations-page.js';
 import './pages/admin-groups-page.js';
+import './pages/admin-subjects-page.js';
 import './components/status-card.js';
 import './pages/user-settings-page.js';
 import './pages/cases-page.js';
@@ -60,6 +61,7 @@ const GUARDED_VIEW_PAGES = Object.freeze({
 /** Side-menu keys that simply open a page (no case or other state to carry). */
 const PLAIN_MENU_VIEWS = Object.freeze({
   'admin-registrations': APP_VIEWS.ADMIN_REGISTRATIONS,
+  'admin-subjects': APP_VIEWS.ADMIN_SUBJECTS,
   'my-groups': APP_VIEWS.MY_GROUPS,
   workflows: APP_VIEWS.WORKFLOWS,
 });
@@ -239,6 +241,7 @@ export class SlicerApp extends LitElement {
         this._applySessionInfo(data.session);
         this.isOrgAdmin = data.isOrgAdmin === true;
         this.isRegistrationReviewer = data.isRegistrationReviewer === true;
+        setSessionState({ canManageSubjects: data.canManageSubjects === true });
         this.keycloakSub = data.keycloakSub || null;
         await hydrateUserPreferencesFromUser(this.user);
         this.startInactivityTimer();
@@ -276,6 +279,7 @@ export class SlicerApp extends LitElement {
       if (data.session) this._applySessionInfo(data.session);
       if (typeof data.isOrgAdmin === 'boolean') this.isOrgAdmin = data.isOrgAdmin;
       if (typeof data.isRegistrationReviewer === 'boolean') this.isRegistrationReviewer = data.isRegistrationReviewer;
+      if (typeof data.canManageSubjects === 'boolean') setSessionState({ canManageSubjects: data.canManageSubjects });
       if (data.keycloakSub) this.keycloakSub = data.keycloakSub;
     } catch (_) {
       // keep the login payload; the profile fills in on the next load
@@ -318,6 +322,7 @@ export class SlicerApp extends LitElement {
     const url = new URL(window.location.href);
     url.searchParams.set('view', 'cases');
     url.searchParams.set('case', String(caseId));
+    url.searchParams.delete('subject'); // another view's (Subjects admin), or a case-list filter
     history.pushState({ caseId: String(caseId) }, '', `${url.pathname}?${url.searchParams}`);
     this.updateComplete.then(() => {
       const page = this.renderRoot?.querySelector('cases-page');
@@ -366,6 +371,7 @@ export class SlicerApp extends LitElement {
         const url = new URL(window.location.href);
         url.searchParams.set('view', 'cases');
         url.searchParams.set('case', caseId);
+        url.searchParams.delete('subject'); // another view's (Subjects admin), or a case-list filter
         history.pushState({ caseId }, '', `${url.pathname}?${url.searchParams}`);
         this.updateComplete.then(() => {
           const page = this.renderRoot?.querySelector('cases-page');
@@ -710,6 +716,12 @@ export class SlicerApp extends LitElement {
     this.addEventListener('notification-open', this._onNotificationOpen);
     this._onPendingRegistrations = () => { this.currentView = APP_VIEWS.ADMIN_REGISTRATIONS; this.syncViewToUrl(); };
     this.addEventListener('pending-registrations-request', this._onPendingRegistrations);
+    this._onSubjectsAdmin = () => {
+      if (!this.confirmLeaveCurrentView()) return;
+      this.currentView = APP_VIEWS.ADMIN_SUBJECTS;
+      this.syncViewToUrl({ clearDeepLink: true });
+    };
+    this.addEventListener('subjects-admin-request', this._onSubjectsAdmin);
     this._onNavigateBack = () => this._handleNavigateBack();
     this.addEventListener('navigate-back', this._onNavigateBack);
     this._onProcedureModeRequest = () => this._openProcedureModeDialog();
@@ -723,6 +735,7 @@ export class SlicerApp extends LitElement {
     }
     if (this._onPendingRegistrations) {
       this.removeEventListener('pending-registrations-request', this._onPendingRegistrations);
+      this.removeEventListener('subjects-admin-request', this._onSubjectsAdmin);
     }
     if (this._onNavigateBack) {
       this.removeEventListener('navigate-back', this._onNavigateBack);
@@ -824,6 +837,18 @@ export class SlicerApp extends LitElement {
           @settings-request=${this.openSettingsFlow}
           @logout-request=${this.handleLogout}
         ></admin-registrations-page>
+      ` : ''}
+      ${this.currentView === APP_VIEWS.ADMIN_SUBJECTS && getSessionState().canManageSubjects ? html`
+        <admin-subjects-page
+          .username=${userDisplayName(this.user)}
+          .avatarUrl=${this.user?.avatarUrl || ''}
+          .isOrgAdmin=${this.isOrgAdmin}
+          .isRegistrationReviewer=${this.isRegistrationReviewer}
+          .canGoBack=${this._canGoBack}
+          @menu-selection-change=${this.handleMenuSelection}
+          @settings-request=${this.openSettingsFlow}
+          @logout-request=${this.handleLogout}
+        ></admin-subjects-page>
       ` : ''}
       ${this.currentView === APP_VIEWS.MY_GROUPS ? html`
         <admin-groups-page

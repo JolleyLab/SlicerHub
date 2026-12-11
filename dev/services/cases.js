@@ -9,12 +9,24 @@ export { friendlyCasesError } from './apiResponse.js';
 
 const parseResponse = (res) => parseApiResponse(res);
 
-export async function listCases({ limit = 50 } = {}) {
-    const res = await fetch(`${API_URL}/api/cases?limit=${limit}`, {
+/** The user's cases, newest first; `subject` (an id): only that subject's. */
+export async function listCases({ limit = 50, subject } = {}) {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (subject) query.set('subject', String(subject));
+    const res = await fetch(`${API_URL}/api/cases?${query}`, {
         credentials: 'include',
         cache: 'no-store',
     });
     return parseResponse(res);
+}
+
+/** One case, annotated like the list (`myRole`, `canChangeSubject`): resolves to the case. */
+export async function getCase(caseId) {
+    const res = await fetch(`${API_URL}/api/cases/${encodeURIComponent(caseId)}`, {
+        credentials: 'include',
+        cache: 'no-store',
+    });
+    return (await parseResponse(res)).case;
 }
 
 /**
@@ -35,12 +47,13 @@ export async function getCaseAccess(caseId) {
     }
 }
 
-export async function createCase({ title, description, status } = {}) {
+/** `subjectId` (an existing subject) or `newSubject: true` to start the case with a subject. */
+export async function createCase({ title, description, status, subjectId, newSubject } = {}) {
     const res = await fetch(`${API_URL}/api/cases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title, description, status }),
+        body: JSON.stringify({ title, description, status, subjectId, newSubject }),
     });
     return parseResponse(res);
 }

@@ -10,10 +10,12 @@ import { t } from '../i18n/index.js';
  *   searchQuery, sortOrder, sortOptions: [{ value, label, ariaLabel? }]
  *   showSearch, showSort
  *   searchLabel, sortLabel, searchPlaceholder, searchHeading, sortHeading
+ *   groupLabel, grouped: with a label, the sort menu also has that grouping as an on/off choice
  *
  * Events:
  *   search-change — detail: { query }
  *   sort-change — detail: { order }
+ *   group-change — detail: { grouped }
  */
 export class ListFilterTools extends LitElement {
     static get styles() {
@@ -32,6 +34,8 @@ export class ListFilterTools extends LitElement {
             searchPlaceholder: { type: String },
             searchHeading: { type: String },
             sortHeading: { type: String },
+            groupLabel: { type: String },
+            grouped: { type: Boolean },
             searchOpen: { type: Boolean },
             sortOpen: { type: Boolean }
         };
@@ -50,6 +54,8 @@ export class ListFilterTools extends LitElement {
         this.searchPlaceholder = t('listFilter.filterPlaceholder');
         this.searchHeading = t('listFilter.search');
         this.sortHeading = t('listFilter.sortBy');
+        this.groupLabel = '';
+        this.grouped = false;
         this.searchOpen = false;
         this.sortOpen = false;
         this._outsideHandler = null;
@@ -109,6 +115,37 @@ export class ListFilterTools extends LitElement {
         if (!options.some((opt) => opt.value === order)) return;
         this.emitSort(order);
         this.closeSortMenu();
+    }
+
+    toggleGrouped() {
+        this.dispatchEvent(new CustomEvent('group-change', {
+            detail: { grouped: !this.grouped },
+            bubbles: true,
+            composed: true
+        }));
+        this.closeSortMenu();
+    }
+
+    renderMenuItem({ role, checked, label, ariaLabel, onClick }) {
+        return html`
+            <button
+                class="sort-item"
+                type="button"
+                role=${role}
+                aria-checked=${checked ? 'true' : 'false'}
+                aria-label=${ariaLabel || label}
+                @click=${onClick}
+            >
+                <span class="sort-check" aria-hidden="true">
+                    ${checked ? html`
+                        <svg width="14" height="14" viewBox="0 0 24 24" focusable="false">
+                            <path fill="currentColor" d="M9.55 18.2 4.4 13.05l1.4-1.4 3.75 3.75 8.65-8.65 1.4 1.4z"/>
+                        </svg>
+                    ` : ''}
+                </span>
+                <span>${label}</span>
+            </button>
+        `;
     }
 
     toggleSearchMenu(event) {
@@ -279,31 +316,31 @@ export class ListFilterTools extends LitElement {
                         id="list-filter-sort-menu"
                         class="tool-menu"
                         role="menu"
-                        aria-label=${this.sortHeading || 'Sort by'}
+                        aria-label=${this.sortHeading || t('listFilter.sortBy')}
                     >
-                        <p class="tool-heading">${this.sortHeading || 'Sort by'}</p>
-                        ${options.map((opt) => {
-            const checked = this.sortOrder === opt.value;
-            return html`
-                                <button
-                                    class="sort-item"
-                                    type="button"
-                                    role="menuitemradio"
-                                    aria-checked=${checked ? 'true' : 'false'}
-                                    aria-label=${opt.ariaLabel || opt.label}
-                                    @click=${() => this.setSortOrder(opt.value)}
-                                >
-                                    <span class="sort-check" aria-hidden="true">
-                                        ${checked ? html`
-                                            <svg width="14" height="14" viewBox="0 0 24 24" focusable="false">
-                                                <path fill="currentColor" d="M9.55 18.2 4.4 13.05l1.4-1.4 3.75 3.75 8.65-8.65 1.4 1.4z"/>
-                                            </svg>
-                                        ` : ''}
-                                    </span>
-                                    <span>${opt.label}</span>
-                                </button>
-                            `;
-        })}
+                        <!-- A menu holds only items and groups: each section is a group, its visible
+                             heading hidden from screen readers. The first is named by the menu itself. -->
+                        <div role="group">
+                            <p class="tool-heading" aria-hidden="true">${this.sortHeading || t('listFilter.sortBy')}</p>
+                            ${options.map((opt) => this.renderMenuItem({
+                                role: 'menuitemradio',
+                                checked: this.sortOrder === opt.value,
+                                label: opt.label,
+                                ariaLabel: opt.ariaLabel,
+                                onClick: () => this.setSortOrder(opt.value),
+                            }))}
+                        </div>
+                        ${this.groupLabel ? html`
+                            <div role="group" aria-label=${t('listFilter.view')}>
+                                <p class="tool-heading group-heading" aria-hidden="true">${t('listFilter.view')}</p>
+                                ${this.renderMenuItem({
+                                    role: 'menuitemcheckbox',
+                                    checked: this.grouped,
+                                    label: this.groupLabel,
+                                    onClick: () => this.toggleGrouped(),
+                                })}
+                            </div>
+                        ` : ''}
                     </div>
                 ` : ''}
             </div>
