@@ -98,6 +98,17 @@ export default {
         people_change_denied: "You don't have access to change people on this case.",
         people_add_needs_admin: 'Ask a case admin to approve new people on this case.',
     },
+    subject: {
+        not_found: 'Subject not found',
+        id_required: 'Choose a subject to link this case to',
+        merge_into_required: 'Choose the subject to merge into',
+        merge_same: 'Choose a different subject to merge into',
+        merge_partial: 'The merge stopped after {moved} of {total} cases. Merge {from} again to move the rest.',
+        // Notifications (services/subjects.js): codes only, never case titles.
+        case_left_title: 'A case was removed from subject {code}',
+        case_left_moved: 'It’s now with subject {code}.',
+        case_left_unlinked: 'It’s no longer linked to a subject.',
+    },
     upload: {
         token_invalid: 'The upload could not be verified. Refresh the page and try again.',
         file_not_linkable: "The file uploaded, but couldn't be linked to the case. Please try again, and contact an admin if it keeps happening.",

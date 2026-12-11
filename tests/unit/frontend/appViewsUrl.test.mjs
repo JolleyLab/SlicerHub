@@ -34,7 +34,23 @@ test('leaving a view drops its deep link; staying keeps it unless clearDeepLink'
     writeAppViewToUrl({ currentView: APP_VIEWS.MY_GROUPS });
     assert.equal(calls.at(-1)[1], '/?view=my-groups&share=abc');
 
-    go('/?view=cases&case=5&viewer=1');
+    go('/?view=cases&case=5&viewer=1&subject=9');
     writeAppViewToUrl({ currentView: APP_VIEWS.CASES, clearDeepLink: true });
     assert.equal(calls.at(-1)[1], '/?view=cases');
+
+    go('/?view=cases&subject=9');
+    writeAppViewToUrl({ currentView: APP_VIEWS.HOME });
+    assert.equal(calls.at(-1)[1], '/');
+
+    // Two views may use the same param name: the current view's stays.
+    go('/?view=admin-subjects&subject=9');
+    writeAppViewToUrl({ currentView: APP_VIEWS.ADMIN_SUBJECTS });
+    assert.equal(calls.at(-1)[1], '/?view=admin-subjects&subject=9');
+    writeAppViewToUrl({ currentView: APP_VIEWS.ADMIN_SUBJECTS, clearDeepLink: true });
+    assert.equal(calls.at(-1)[1], '/?view=admin-subjects');
+
+    // ...but only on that view: the case list's filter doesn't come along to it.
+    go('/?view=cases&subject=9');
+    writeAppViewToUrl({ currentView: APP_VIEWS.ADMIN_SUBJECTS });
+    assert.equal(calls.at(-1)[1], '/?view=admin-subjects');
 });

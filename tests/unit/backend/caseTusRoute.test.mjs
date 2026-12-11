@@ -40,13 +40,15 @@ mock.module('../../../backend/src/services/keycloakAdmin.js', {
     namedExports: {
         isSiteAdminAccount: async () => false,
         getUserCaseRole: async (sub, caseId) => roles[`${sub}:${caseId}`] ?? null,
-        getUserCaseRoleMap: async () => ({})
+        getUserCaseRoleMap: async () => ({}),
+        listCaseCollaborators: async () => [],
     }
 });
 mock.module('../../../backend/src/services/caseGroupAccess.js', {
     namedExports: {
         getCaseRoleFromGroups: async () => null,
-        getCaseRoleMapFromGroups: async () => ({})
+        getCaseRoleMapFromGroups: async () => ({}),
+        listGroupAccessForCase: async () => [],
     }
 });
 

@@ -101,6 +101,7 @@ import { getPreferencesByKcSub, updatePreferencesByKcSub, hasCustomPreferences }
 import storage from '../storage/index.js';
 import { findAvatarKey, forgetAvatar } from '../services/avatars.js';
 import { IMAGE_MIME, sniffImageType, sendStoredImage } from '../utils/storedImage.js';
+import { canManageSubjects } from '../services/subjects.js';
 
 const avatarUpload = multer({
     storage: multer.memoryStorage(),
@@ -460,6 +461,8 @@ export default function authRoutes(app) {
             identity: { keycloakLinked: true },
             isOrgAdmin: accessPending ? false : isOrgAdmin,
             isRegistrationReviewer: accessPending ? false : isRegistrationReviewer,
+            // The Subjects admin page (services/subjects.js › canManageSubjects)
+            canManageSubjects: accessPending ? false : canManageSubjects(req),
             keycloakSub: kcSub,
         });
     }));

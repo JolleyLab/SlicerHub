@@ -393,6 +393,11 @@ export const listPageStyles = css`
         gap: 5px;
     }
 
+    /* A form above the page's cards (e.g. New Case): the same space as below the page header. */
+    .form-panel + .card-grid {
+        margin-top: 20px;
+    }
+
     .form-label {
         font-size: 0.72rem;
         font-weight: 650;

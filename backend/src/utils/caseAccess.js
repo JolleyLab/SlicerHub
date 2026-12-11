@@ -17,12 +17,16 @@ import config from '../config/index.js';
 import { ForbiddenError, NotFoundError } from './errors.js';
 import { getPayloadClient } from '../payload/index.js';
 import { isDocId } from './validation.js';
-import { getUserCaseRole, getUserCaseRoleMap, isSiteAdminAccount } from '../services/keycloakAdmin.js';
-import { getCaseRoleFromGroups, getCaseRoleMapFromGroups } from '../services/caseGroupAccess.js';
+import { getUserCaseRole, getUserCaseRoleMap, isSiteAdminAccount, listCaseCollaborators } from '../services/keycloakAdmin.js';
+import { getCaseRoleFromGroups, getCaseRoleMapFromGroups, listGroupAccessForCase } from '../services/caseGroupAccess.js';
+import { getGroup } from '../services/groupStore.js';
 import { SITE_ADMIN_CASE_ROLE, memberAccessRole } from './caseRoles.js';
 
 
 const ROLE_RANK = { admin: 3, collaborator: 2, read_only: 1 };
+
+/** Whether `role` is `minRole` or above; false for no role. */
+export const roleAtLeast = (role, minRole) => (ROLE_RANK[role] ?? 0) >= (ROLE_RANK[minRole] ?? Infinity);
 
 /** A site admin (app-admin) is admin on every case. The one place that decides it. */
 export const isSiteAdmin = (user) => user?.role === 'admin';
@@ -81,6 +85,26 @@ export async function getCaseRoleForSub(caseDoc, kcSub) {
 }
 
 /**
+ * Keycloak subs of the people who are admin on a case: its owner, members, and members of
+ * SlicerHub groups added to it, each confirmed by getCaseRoleForSub. Site admins count only
+ * through such a membership, not their site role alone. For telling a case's admins something.
+ */
+export async function caseAdminSubs(caseDoc) {
+    const [members, groupAccess] = await Promise.all([
+        config.auth.provider === 'keycloak' ? listCaseCollaborators(String(caseDoc.id)) : [],
+        listGroupAccessForCase(caseDoc.id),
+    ]);
+    const groups = await Promise.all(groupAccess.map((access) => getGroup(access.groupId)));
+    const candidates = [...new Set([
+        caseDoc.owner_id,
+        ...members.map((m) => m.id),
+        ...groups.flatMap((g) => g?.members?.map((m) => m.kcSub) || []),
+    ].filter(Boolean))];
+    const roles = await Promise.all(candidates.map((sub) => getCaseRoleForSub(caseDoc, sub)));
+    return candidates.filter((_, i) => roles[i] === 'admin');
+}
+
+/**
  * The error for a case that doesn't exist. Also given to anyone with no role on a case, so a case
  * id can't be used to learn whether that case exists; it must stay the same as the routes'
  * own `new NotFoundError('Case not found')` for a missing case (no key, same message).
@@ -100,7 +124,7 @@ export const caseNotFound = () => new NotFoundError('Case not found');
 export async function assertCaseAccess(caseDoc, req, minRole = 'read_only') {
     const role = await getCaseRole(caseDoc, req);
     if (!role) throw caseNotFound();
-    if ((ROLE_RANK[role] ?? 0) < (ROLE_RANK[minRole] ?? 0)) throw new ForbiddenError();
+    if (!roleAtLeast(role, minRole)) throw new ForbiddenError();
     return role;
 }
 
@@ -143,6 +167,27 @@ export async function buildCaseRoleMap(req) {
         merged[caseId] = higherRole(merged[caseId], role);
     }
     return merged;
+}
+
+/**
+ * The cases the requester can see, as a `where` on cases, and `roleOf(caseDoc)`, their role on
+ * one of them. Site admins see every case, as admin; everyone else the cases they own or are
+ * a member of. Someone with no Keycloak identity sees none.
+ *
+ * @returns {Promise<{ where: object, roleOf: (caseDoc: object) => 'admin'|'collaborator'|'read_only'|null }>}
+ */
+export async function visibleCases(req) {
+    if (isSiteAdmin(req.user)) return { where: {}, roleOf: () => 'admin' };
+    const keycloakSub = req.user.keycloakSub;
+    if (!keycloakSub) return { where: { id: { equals: -1 } }, roleOf: () => null };
+
+    const roleMap = await buildCaseRoleMap(req);
+    const memberCaseIds = Object.keys(roleMap).map(Number);
+    const owned = { owner_id: { equals: keycloakSub } };
+    return {
+        where: memberCaseIds.length ? { or: [owned, { id: { in: memberCaseIds } }] } : owned,
+        roleOf: (caseDoc) => (caseDoc.owner_id === keycloakSub ? 'admin' : roleMap[String(caseDoc.id)] ?? null),
+    };
 }
 
 /**

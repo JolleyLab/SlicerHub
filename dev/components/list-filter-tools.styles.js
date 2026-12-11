@@ -78,6 +78,12 @@ export const listFilterToolsStyles = css`
         color: var(--color-text-secondary);
     }
 
+    .group-heading {
+        margin-top: 6px;
+        border-top: 1px solid var(--color-border);
+        padding-top: 10px;
+    }
+
     .sort-item {
         display: grid;
         grid-template-columns: 18px minmax(0, 1fr);

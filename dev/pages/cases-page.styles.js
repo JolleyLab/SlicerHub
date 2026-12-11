@@ -1,4 +1,5 @@
 import { css } from 'lit-element';
+import { visuallyHiddenStyles } from '../styles/visuallyHidden.js';
 
 /** The case pages (list, detail, settings, viewer overlay): the styles not shared through styles/listPage.js. */
 export const casesPageStyles = css`
@@ -7,6 +8,80 @@ export const casesPageStyles = css`
         width: 100%;
         min-width: 0;
         box-sizing: border-box;
+    }
+
+    /* List: filtered to one subject */
+    .subject-filter {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 16px;
+        color: var(--color-text-primary);
+    }
+
+    #subject-filter-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    #subject-filter-label:focus-visible,
+    .page-heading:focus-visible {
+        outline: 2px solid var(--color-focus);
+        outline-offset: 2px;
+        border-radius: 2px;
+    }
+
+    .subject-filter-note {
+        flex-basis: 100%;
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--color-text-secondary);
+    }
+
+    /* List: Group by subject */
+    .subject-group + .subject-group {
+        margin-top: 24px;
+    }
+
+    .form-panel + .subject-group {
+        margin-top: 20px;
+    }
+
+    .subject-group-heading {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        margin: 0 0 10px;
+        font-size: 0.95rem;
+        font-weight: 650;
+        color: var(--color-text-primary);
+    }
+
+    .subject-group-link {
+        border: none;
+        background: none;
+        padding: 0;
+        min-height: var(--tap-target-min, 0px);
+        font: inherit;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--color-focus);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        cursor: pointer;
+    }
+
+    .subject-group-link:focus-visible {
+        outline: 2px solid var(--color-focus);
+        outline-offset: 2px;
+        border-radius: 2px;
+    }
+
+    .subject-group-count {
+        font-size: 0.8rem;
+        font-weight: 500;
+        color: var(--color-text-secondary);
     }
 
     /* Detail: layout */
@@ -222,17 +297,7 @@ export const casesPageStyles = css`
     }
 
     /* Read by screen readers only */
-    .visually-hidden {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        padding: 0;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
-        border: 0;
-    }
+    ${visuallyHiddenStyles}
 
     /* Drag-and-drop attach */
     .list-panel-body.drag-over {
