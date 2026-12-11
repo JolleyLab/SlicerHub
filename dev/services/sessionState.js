@@ -7,6 +7,8 @@
 let current = {
     procedureSettings: { enabled: false, defaultHours: 8, maxHours: 24 },
     procedureMode: { active: false },
+    /** The Subjects admin page (server: services/subjects.js › canManageSubjects). */
+    canManageSubjects: false,
 };
 
 export function getSessionState() {

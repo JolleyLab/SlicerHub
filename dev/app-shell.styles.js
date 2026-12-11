@@ -1,4 +1,5 @@
 import { css } from 'lit-element';
+import { visuallyHiddenStyles } from './styles/visuallyHidden.js';
 
 export const appShellStyles = css`
     :host {
@@ -7,17 +8,7 @@ export const appShellStyles = css`
     }
 
     /* Read by screen readers only (the procedure-mode announcer) */
-    .visually-hidden {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        padding: 0;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
-        border: 0;
-    }
+    ${visuallyHiddenStyles}
 
     .auth-container {
         min-height: 100vh;

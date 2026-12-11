@@ -5,7 +5,9 @@ import { getPayloadClient, requirePayload } from '../payload/index.js';
 import { ValidationError, NotFoundError, ForbiddenError } from '../utils/errors.js';
 import storage from '../storage/index.js';
 import { attachmentOpenFlags } from '../utils/attachmentFlags.js';
-import { assertCaseAccess, buildCaseRoleMap, getCaseRoleForSub, isSiteAdmin } from '../utils/caseAccess.js';
+import { assertCaseAccess, getCaseRoleForSub, visibleCases } from '../utils/caseAccess.js';
+import { canChangeSubject, currentSubjectId, subjectForNewCase, subjectForCreatedCase } from '../services/subjects.js';
+import { isDocId } from '../utils/validation.js';
 import { removeAllGroupAccessForCase } from '../services/caseGroupAccess.js';
 import { getKeycloakUser } from '../services/keycloakAdmin.js';
 import { displayNameWithoutEmail, isPlatformAdmin } from '../services/personPrivacy.js';
@@ -147,45 +149,27 @@ export default function casesRoutes(app) {
         const limit = Math.min(Number(req.query.limit) || 50, 200);
         const page  = Math.max(Number(req.query.page)  || 1,  1);
 
-        // Build Keycloak case role map once — efficient single Admin API call
-        const keycloakSub = req.user.keycloakSub;
-        const siteAdmin = isSiteAdmin(req.user); // sees every case, as admin
-        const roleMap = siteAdmin ? {} : await buildCaseRoleMap(req);
-        const collaboratorCaseIds = Object.keys(roleMap).map(Number);
-
-        let where;
-        if (siteAdmin) {
-            where = {};
-        } else if (!keycloakSub) {
-            where = { id: { equals: -1 } }; // no Keycloak identity → no owned cases visible
-        } else if (collaboratorCaseIds.length > 0) {
-            where = {
-                or: [
-                    { owner_id: { equals: keycloakSub } },
-                    { id: { in: collaboratorCaseIds } },
-                ],
-            };
-        } else {
-            where = { owner_id: { equals: keycloakSub } };
-        }
-
+        const { where, roleOf } = await visibleCases(req);
+        // ?subject=<id>: only that subject's cases (of those the requester can see); a merged
+        // subject's id gives the one it was merged into. meta.subject says which, only to someone
+        // with cases of that one: they may hold the old code, and can find it by it anyway
+        // (GET /api/subjects?q=). Others learn nothing about merges from an empty result.
+        if (req.query.subject != null && !isDocId(req.query.subject)) throw NotFoundError.fromKey('subject.not_found');
+        const subjectId = req.query.subject != null ? await currentSubjectId(req.query.subject) : null;
+        const bySubject = subjectId != null ? { subject: { equals: subjectId } } : null;
         const result = await payload.find({
             collection: 'cases',
-            where,
+            where: bySubject ? { and: [where, bySubject].filter((w) => Object.keys(w).length) } : where,
             limit,
             page,
             sort: '-createdAt',
         });
 
-        // Annotate each case with the current user's effective role
-        const cases = result.docs.map(doc => ({
-            ...doc,
-            myRole: siteAdmin
-                ? 'admin'
-                : doc.owner_id === keycloakSub
-                    ? 'admin'
-                    : (roleMap[String(doc.id)] ?? null),
-        }));
+        // Annotate each case with the current user's effective role, and what it lets them do
+        const cases = result.docs.map((doc) => {
+            const myRole = roleOf(doc);
+            return { ...doc, myRole, canChangeSubject: canChangeSubject(myRole) };
+        });
 
         res.set('Cache-Control', 'no-store');
         res.json({
@@ -195,6 +179,7 @@ export default function casesRoutes(app) {
                 page:       result.page,
                 totalPages: result.totalPages,
                 source:     'payload:case',
+                ...(subjectId != null && result.totalDocs ? { subject: subjectId } : {}),
             },
         });
     }));
@@ -221,15 +206,17 @@ export default function casesRoutes(app) {
         const payload = getPayloadClient();
         const doc = await payload.findByID({ collection: 'cases', id: req.params.id });
         if (!doc) throw new NotFoundError('Case not found');
-        await assertCaseAccess(doc, req, 'read_only');
+        const myRole = await assertCaseAccess(doc, req, 'read_only');
 
+        // Annotated like the list, so a case outside the list's first page can be opened (subject page).
         res.set('Cache-Control', 'no-store');
-        res.json({ case: doc });
+        res.json({ case: { ...doc, myRole, canChangeSubject: canChangeSubject(myRole) } });
     }));
 
     /**
      * Create a case owned by the logged-in user.
-     * Body: { title: string, description?: string, status?: 'active'|'archived' }
+     * Body: { title: string, description?: string, status?: 'active'|'archived',
+     *         subjectId?: an existing subject the creator can see, or newSubject?: true }
      */
     app.post('/api/cases', ...auth, asyncHandler(async (req, res) => {
         const title = String(req.body?.title || '').trim();
@@ -238,6 +225,7 @@ export default function casesRoutes(app) {
         const payload = getPayloadClient();
         const ownerSub = req.user.keycloakSub;
         if (!ownerSub) throw new ForbiddenError('A Keycloak identity is required to create cases');
+        const subjectChoice = await subjectForNewCase(req, req.body);
 
         const newCase = await payload.create({
             collection: 'cases',
@@ -246,12 +234,28 @@ export default function casesRoutes(app) {
                 description: String(req.body?.description || '').trim() || undefined,
                 status:      req.body?.status || 'active',
                 owner_id:    ownerSub,
+                subject:     subjectChoice?.id ?? null, // a new one is made below, once the case exists
                 // New cases start with no workflows; only cases from before workflows get SlicerHeart.
                 workflows_seeded: true,
             },
         });
 
-        res.status(201).json({ case: newCase });
+        // The case is saved: if its new subject then fails, say so rather than fail the request,
+        // or a retry would make a second case. The subject can be added from the case page.
+        let subject = null;
+        let subjectFailed = false;
+        try {
+            subject = await subjectForCreatedCase(newCase, subjectChoice, ownerSub);
+        } catch (err) {
+            console.warn('[cases] New case saved without its subject:', err.message);
+            subjectFailed = true;
+        }
+
+        // As GET /api/cases has them: the creator owns it, so is its admin.
+        res.status(201).json({
+            case: { ...newCase, subject, myRole: 'admin', canChangeSubject: canChangeSubject('admin') },
+            ...(subjectFailed ? { subjectFailed: true } : {}),
+        });
     }));
 
     /**
