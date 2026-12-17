@@ -1,5 +1,5 @@
 /**
- * Storage backend contract (local disk today; S3-API object store later).
+ * Storage backend contract (local disk today; object storage, Azure Blob or S3, later).
  *
  * Stored paths (e.g. attachments.storage_key) are always object keys, never absolute host paths.
  * Example:
