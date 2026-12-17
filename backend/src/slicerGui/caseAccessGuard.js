@@ -5,6 +5,7 @@
  * When someone loses access to a case (removed from the case or from a group that had it,
  * or the case/file was deleted), its copies are deleted and a running seat holding them is
  * stopped, so the data isn't reachable from Slicer's file dialog or the open scene.
+ * A file only replaced by a newer save isn't lost: its copies stay while the newer one can be opened.
  *
  * Checked on the Full Slicer heartbeat (at most once a minute per seat) and before
  * opening a file, so a warm or later session never reuses copies from a lost case.
@@ -21,6 +22,21 @@ const STAGED_FILE = /^pl-(\d+)-/;
 const CHECK_EVERY_MS = 60 * 1000;
 const lastChecked = new Map(); // `${userId}:${seatId}` -> ms
 
+// Attachment id -> the one a save replaced it with. In memory: a backend restart stops every seat.
+const replacedBy = new Map();
+
+/** A save replaced this file. Call before deleting it, so no check in between sees it as deleted. */
+export function noteFileReplaced(oldId, newId) {
+    // Ids only go up, so the chain followed below can't loop.
+    if (Number(newId) > Number(oldId)) replacedBy.set(Number(oldId), Number(newId));
+}
+
+function newestVersion(attachmentId) {
+    let id = Number(attachmentId);
+    while (replacedBy.has(id)) id = replacedBy.get(id);
+    return id;
+}
+
 function stagedCopies(userId, seatId) {
     const dir = slicerGuiUserDir(userId, seatId);
     let names = [];
@@ -28,7 +44,7 @@ function stagedCopies(userId, seatId) {
     return names
         .map((name) => ({ name, attachmentId: name.match(STAGED_FILE)?.[1] }))
         .filter((f) => f.attachmentId)
-        .map((f) => ({ ...f, path: path.join(dir, f.name) }));
+        .map((f) => ({ ...f, currentId: newestVersion(f.attachmentId), path: path.join(dir, f.name) }));
 }
 
 /**
@@ -48,7 +64,7 @@ export async function removeCopiesWithoutAccess({ user, seatId }) {
     let canOpen;
     try {
         const payload = getPayloadClient();
-        const ids = [...new Set(copies.map((c) => Number(c.attachmentId)))];
+        const ids = [...new Set(copies.map((c) => c.currentId))];
         const atts = await payload.find({
             collection: 'attachments', where: { id: { in: ids } }, depth: 0, limit: ids.length, pagination: false,
         });
@@ -66,7 +82,7 @@ export async function removeCopiesWithoutAccess({ user, seatId }) {
     const removed = [];
     const lost = new Set();
     for (const copy of copies) {
-        const caseId = attachmentCase.get(copy.attachmentId);
+        const caseId = attachmentCase.get(String(copy.currentId));
         if (caseId && canOpen.get(caseId)) continue;
         // No access, or the file/case was deleted.
         try { fs.unlinkSync(copy.path); removed.push(copy.name); } catch { /* already gone */ }

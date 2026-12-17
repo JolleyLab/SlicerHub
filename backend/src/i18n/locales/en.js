@@ -117,7 +117,9 @@ export default {
     },
 
     file: {
-        missing_on_server: "This file is missing from the server, so it can't be opened."
+        missing_on_server: "This file is missing from the server, so it can't be opened.",
+        delete_failed: "This file couldn't be removed from the server, so it's still in the case. Please try again.",
+        case_delete_failed: "Some files couldn't be removed from the server, so the case wasn't deleted. Please try again."
     },
     viewer: {
         start_failed: "Couldn't start the viewer. Please try again in a moment.",

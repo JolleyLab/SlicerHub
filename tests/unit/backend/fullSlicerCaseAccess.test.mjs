@@ -39,7 +39,7 @@ mock.module('../../../backend/src/payload/index.js', {
     },
 });
 
-const { removeCopiesWithoutAccess, enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat } =
+const { noteFileReplaced, removeCopiesWithoutAccess, enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat } =
     await import('../../../backend/src/slicerGui/caseAccessGuard.js');
 
 const user = { id: 'u1', keycloakSub: 'sub-1', role: 'user' };
@@ -74,6 +74,22 @@ test('a deleted file (or case) counts as gone too', async () => {
     const r = await removeCopiesWithoutAccess({ user, seatId: 1 });
     assert.deepEqual(r.removed, ['pl-99-gone.nrrd']);
     assert.equal(r.lostCaseIds.length, 1);
+});
+
+test('a file replaced by newer saves stays open, until access to the newest one ends', async () => {
+    noteFileReplaced(5, 6);
+    noteFileReplaced(6, 12); // 12 is in case-b; 5 and 6 are gone
+    stage(1, ['pl-5-scene.mrb']);
+    assert.deepEqual(await removeCopiesWithoutAccess({ user, seatId: 1 }), { removed: [], lostCaseIds: [] });
+    canOpen.delete('case-b');
+    assert.deepEqual((await removeCopiesWithoutAccess({ user, seatId: 1 })).lostCaseIds, ['case-b']);
+});
+
+test('a replaced file whose newer version was deleted counts as gone; links never loop', async () => {
+    noteFileReplaced(7, 98);
+    noteFileReplaced(98, 7); // ignored: ids only go up
+    stage(1, ['pl-7-scene.mrb']);
+    assert.deepEqual((await removeCopiesWithoutAccess({ user, seatId: 1 })).removed, ['pl-7-scene.mrb']);
 });
 
 test('if the lookup fails, nothing is deleted', async () => {

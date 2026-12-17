@@ -30,9 +30,10 @@ export function sniffImageType(buffer) {
 export async function sendStoredImage(res, key, { cacheControl = 'public, max-age=300' } = {}) {
     const presigned = await storage.getPresignedReadUrl(key, 300);
     if (presigned) return res.redirect(302, presigned);
+    const stream = await storage.openReadStream(key); // first: a missing file must not send cacheable headers
     const ext = key.split('.').pop().toLowerCase();
     res.setHeader('Content-Type', IMAGE_MIME[ext] || 'application/octet-stream');
     res.setHeader('Cache-Control', cacheControl);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    return (await storage.openReadStream(key)).pipe(res);
+    return stream.pipe(res);
 }

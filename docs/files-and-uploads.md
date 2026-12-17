@@ -25,7 +25,7 @@ Files are uploaded with the resumable **TUS** protocol in 8 MB chunks (`dev/serv
 
 ## Downloads
 
-`GET /api/cases/:id/attachments/:attachmentId` streams the file to any case member (a redirect to a signed URL once object storage exists). Deleting is for the uploader or a case admin. Viewers load files through the same route; nothing here is DRM: a file loaded into a viewer is in the browser's memory.
+`GET /api/cases/:id/attachments/:attachmentId` streams the file to any case member (a redirect to a signed URL once object storage exists). Deleting is for the uploader or a case admin. If a file can't be removed from disk, its record stays (and so does its case, when deleting one) and the person sees an error, so nothing is left on disk unseen. Viewers load files through the same route; nothing here is DRM: a file loaded into a viewer is in the browser's memory.
 
 ## SlicerWeb (in-browser viewer)
 
@@ -37,13 +37,13 @@ Files are uploaded with the resumable **TUS** protocol in 8 MB chunks (`dev/serv
 - **Permissions.** nginx's workers run as uid 101, so the folder and every directory above it must be traversable: e.g. `chmod o+x "$HOME"` and `chmod -R a+rX <folder>`. Check with `docker exec -u nginx nginx ls /usr/share/slicerweb-stable`.
 - **Serving.** nginx serves the channels at `/slicerweb/stable/` and `/slicerweb/latest/` on the app's origin, which lets the cases page reach the frame's `slicerWeb` bridge. `nginx/default.conf` declares the `.mjs` MIME type (missing from stock `mime.types`; browsers refuse modules served as octet-stream).
 - **First start** downloads the runtime and is slow; SlicerWeb's service worker caches it. A bad cached response survives a normal reload: clear site data.
-- **Saving** a scene uploads it back to the case: overwrite, or save as a new file.
+- **Saving** a scene uploads it back to the case: overwrite, or save as a new file. Scenes are always `.mrb`, so saving from any other file (a scan, a model, a `.mcs`) asks whether to keep the original beside the scene or replace it. An overwrite uploads a new attachment and deletes the old one, so the file's id changes; the open viewer moves on to the new id. Someone else's file can only be replaced by a case admin, so a collaborator's save of one asks for a name and becomes their own copy. Read-only members can open files but not save.
 
 ## `.mcs` files (Materialise Mimics)
 
 A `.mcs` file is a SQLite database (magic bytes `SQLite format 3`). The cases page loads it with SlicerHeart's `MimicsProject` reader by name (its confidence is 0 in the WASM build); if that fails (no SlicerHeart) Slicer picks a reader, so a missing extension shows in its messages.
 
-Slicer saves scenes as `.mrb` (a ZIP of `scene.mrml` and data files), not as Mimics projects, and Mimics-only data (masks, measurements, object properties) isn't carried over. So saving a `.mcs` asks: **keep the original** and add a new `.mrb`, or **replace it** with the `.mrb`. Exporting back to Mimics isn't supported by SlicerHeart.
+Slicer saves scenes as `.mrb` (a ZIP of `scene.mrml` and data files), not as Mimics projects, and Mimics-only data (masks, measurements, object properties) isn't carried over. Saving asks whether to keep the `.mcs`, as for any file that isn't a scene. Exporting back to Mimics isn't supported by SlicerHeart.
 
 ## Accessibility (WCAG 2.0 AA, desktop)
 
