@@ -2,7 +2,8 @@
 # a "certs" context — docker compose passes ./certs; see certs/README.md.
 FROM scratch AS certs
 
-FROM node:18-alpine
+# The npm packages the pages load. Nothing is bundled: browsers load the source files as they are.
+FROM node:24-alpine AS packages
 
 # Alpine ships the CA bundle without update-ca-certificates, so append directly.
 COPY --from=certs . /usr/local/share/ca-certificates/extra/
@@ -11,13 +12,13 @@ RUN if ls /usr/local/share/ca-certificates/extra/*.crt >/dev/null 2>&1; then \
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
 WORKDIR /app
-
 COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
-RUN npm ci
+# Keep the version in step with the main nginx in docker-compose.yml.
+FROM nginx:1.30.9-alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=packages /app/node_modules /usr/share/frontend-packages/node_modules
+COPY . /usr/share/nginx/html
 
-COPY . .
-
-EXPOSE 5173
-ENV NODE_OPTIONS=--openssl-legacy-provider
-CMD ["npm", "run", "serve", "--", "--host"]
+EXPOSE 8000

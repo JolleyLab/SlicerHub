@@ -107,10 +107,8 @@ services:
     container_name: frontend
     # No external port - accessed only via nginx
     volumes:
-      - ./dev:/app
-      - frontend-node-modules:/app/node_modules
-    # Re-install when a dependency added since the volume was made is missing (e.g. sortablejs)
-    command: ["sh", "-c", "test -d node_modules/lit-element && test -d node_modules/sortablejs || npm ci; exec npm run serve -- --host"]
+      # Source edits show on the next refresh. npm packages are in the image: rebuild after changing them.
+      - ./dev:/usr/share/nginx/html:ro
     networks:
       - trame-net
 
@@ -352,7 +350,6 @@ volumes:
   slicer-backend-data:
   slicer-gui-home:
   backend-node-modules:
-  frontend-node-modules:
   keycloak-db-data:
   payload-db-data:
   payload-admin-modules:
