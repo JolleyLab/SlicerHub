@@ -42,9 +42,9 @@ services:
       # d3d12 = GPU OpenGL in Full Slicer seats on Docker Desktop/WSL2 (see .env.example)
       - CONTAINER_GL_MODE=${CONTAINER_GL_MODE:-}
       - SLICER_GUI_IMAGE=${SLICER_GUI_IMAGE:-slicer-web-slicer-gui:local}
-      # Seats get their own network (shared only with nginx + backend) so a seat's Slicer
-      # Python console cannot reach the other services, the databases or Redis.
-      - SLICER_GUI_NETWORK=${SLICER_GUI_NETWORK:-slicer-seat-net}
+      # Each seat gets its own network, shared only with nginx + backend (slicerGui/seatNetwork.js),
+      # so a seat's Python console can't reach other seats, the databases or other services.
+      - SLICER_GUI_SEAT_SUBNET_POOL=${SLICER_GUI_SEAT_SUBNET_POOL:-10.213.0.0/16}
       # Dev only: bind-mount host launch-slicer.sh / slicer_session.py into seats.
       # Leave off in production — Linux host scripts are often non-executable (exit 126).
       - SLICER_GUI_MOUNT_DEV_SCRIPTS=${SLICER_GUI_MOUNT_DEV_SCRIPTS:-false}
@@ -319,7 +319,6 @@ services:
     volumes:
       - slicer-gui-home:/home/slicer
       - ./data/slicer-gui:/home/slicer/data
-      - /dev/shm:/dev/shm
     cap_add:
       - SYS_PTRACE
     shm_size: 8gb
@@ -340,7 +339,8 @@ networks:
   trame-net:
     name: trame-net
     driver: bridge
-  # Full Slicer seats only (plus nginx + backend, which proxy to / probe them).
+  # The shared debug desktop (profile slicer-gui) plus nginx + backend. Per-user seats each get
+  # their own network instead, created by the backend.
   slicer-seat-net:
     name: slicer-seat-net
     driver: bridge

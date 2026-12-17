@@ -597,6 +597,8 @@ export default function casesRoutes(app) {
             vncPath: viewerPath,
             sessionId: session.containerName,
             sessionToken: session.sessionToken,
+            // The browser hands this to noVNC in a URL fragment, never a query (kept out of logs).
+            vncPassword: session.vncPassword,
             seatId: session.seatId,
             maxSeats: session.maxSeats,
             userId: launcherUserId,

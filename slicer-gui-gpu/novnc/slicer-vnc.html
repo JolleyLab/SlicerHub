@@ -43,7 +43,13 @@
 
         const host = readQueryVariable('host', window.location.hostname);
         const port = readQueryVariable('port', window.location.port);
-        const password = readQueryVariable('password');
+        // Managed seats pass the password in the fragment (never sent to a server); drop it from
+        // the address once read.
+        const fragment = new URLSearchParams(window.location.hash.slice(1));
+        const password = fragment.get('password') ?? readQueryVariable('password');
+        if (fragment.has('password')) {
+            history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
         const path = readQueryVariable('path', 'websockify');
         // Default: scale to iframe (legacy vnc_lite behavior). Remote resize is opt-in only.
         const resizeMode = String(readQueryVariable('resize', 'scale') || 'scale').toLowerCase();
@@ -57,6 +63,26 @@
         const rfb = new RFB(document.getElementById('screen'), url, {
             credentials: { password: password }
         });
+
+        // Tell the loader (slicer-gui-loader.js) how the connection is doing. Only the first way
+        // it ended is reported: noVNC follows a refused password with a disconnect.
+        const tellLoader = (message) => window.parent.postMessage(message, window.location.origin);
+        let endReported = false;
+        const reportEnd = (message) => {
+            if (endReported) return;
+            endReported = true;
+            tellLoader(message);
+        };
+        rfb.addEventListener('connect', () => tellLoader({ type: 'slicer-vnc-connected' }));
+        // No password from the page (e.g. a tab opened before seats had passwords): report it
+        // rather than wait forever on noVNC's password prompt.
+        rfb.addEventListener('credentialsrequired', () => {
+            reportEnd({ type: 'slicer-vnc-credentials-required' });
+            rfb.disconnect();
+        });
+        // A refused password: the seat was replaced (new password) since this page got its own.
+        rfb.addEventListener('securityfailure', () => reportEnd({ type: 'slicer-vnc-disconnected', reason: 'auth' }));
+        rfb.addEventListener('disconnect', () => reportEnd({ type: 'slicer-vnc-disconnected', reason: 'closed' }));
 
         rfb.viewOnly = asBool(readQueryVariable('view_only', false), false);
         rfb.scaleViewport = scale || resizeMode === 'scale';

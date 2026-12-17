@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import { readSeatJson, writeSeatJson } from './seatFiles.js';
 
 /**
  * Safe container/DNS-friendly user id segment.
@@ -193,8 +194,7 @@ export function clearSlicerReadyFile(userId, seatId = 1) {
 
 export function readSlicerReadyFile(userId, seatId = 1) {
     try {
-        const raw = fs.readFileSync(slicerReadyFilePath(userId, seatId), 'utf8');
-        const parsed = JSON.parse(raw);
+        const parsed = readSeatJson(slicerReadyFilePath(userId, seatId));
         return parsed?.ready === true;
     } catch {
         return false;
@@ -207,8 +207,7 @@ export function loadResultFilePath(userId, seatId = 1) {
 
 export function readLoadResultFile(userId, seatId = 1) {
     try {
-        const raw = fs.readFileSync(loadResultFilePath(userId, seatId), 'utf8');
-        const parsed = JSON.parse(raw);
+        const parsed = readSeatJson(loadResultFilePath(userId, seatId));
         const fileId = parsed?.fileId;
         const validFileId = fileId != null && fileId !== '' && fileId !== 0 && fileId !== false;
         return {
@@ -230,8 +229,7 @@ export function readLastLoadedFile(userId, seatId = 1) {
 
     let fromMarker = null;
     try {
-        const raw = fs.readFileSync(lastLoadedFilePath(userId, seatId), 'utf8');
-        const parsed = JSON.parse(raw);
+        const parsed = readSeatJson(lastLoadedFilePath(userId, seatId));
         const fileId = parsed?.fileId;
         if (isValidFileId(fileId)) {
             fromMarker = {
@@ -249,8 +247,7 @@ export function readLastLoadedFile(userId, seatId = 1) {
     // Slicer-owned marker (survives when .last-loaded.json is root-owned / unwritable).
     let fromScene = null;
     try {
-        const raw = fs.readFileSync(sceneLoadedFilePath(userId, seatId), 'utf8');
-        const parsed = JSON.parse(raw);
+        const parsed = readSeatJson(sceneLoadedFilePath(userId, seatId));
         const fileId = parsed?.fileId;
         if (isValidFileId(fileId) && parsed?.sceneLoaded === true) {
             fromScene = {
@@ -299,14 +296,6 @@ export function readLastLoadedFile(userId, seatId = 1) {
     return null;
 }
 
-function chmodWritable(filePath) {
-    try {
-        fs.chmodSync(filePath, 0o666);
-    } catch {
-        /* best effort — Docker Desktop / Windows may ignore mode bits */
-    }
-}
-
 export function writeLastLoadedFile(userId, {
     fileId,
     fileName = null,
@@ -322,10 +311,8 @@ export function writeLastLoadedFile(userId, {
         sceneLoaded: sceneLoaded === true,
         updatedAt: new Date().toISOString()
     };
-    const dest = lastLoadedFilePath(userId, seatId);
-    fs.writeFileSync(dest, JSON.stringify(payload));
     // Seat containers run as `slicer` and must be able to flip sceneLoaded=true.
-    chmodWritable(dest);
+    writeSeatJson(lastLoadedFilePath(userId, seatId), payload);
     if (!sceneLoaded) {
         // Invalidate slicer-owned success marker until the new load finishes.
         try {

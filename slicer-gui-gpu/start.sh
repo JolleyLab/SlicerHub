@@ -21,6 +21,11 @@ setup_vnc_auth() {
     fi
     chmod 600 /home/slicer/.vnc/passwd
     VNC_EXTRA_ARGS=(-rfbauth /home/slicer/.vnc/passwd)
+    # Backend-managed seats: the browser gets the password from the backend, so it never goes
+    # into a page this container serves.
+    if [ "${SLICER_GUI_MANAGED_SEAT:-0}" = "1" ]; then
+      return 0
+    fi
     local encoded_password
     encoded_password="$(printf '%s' "${VNC_PASSWORD}" | python3 -c "import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=''))")"
     NOVNC_PARAMS="${NOVNC_PARAMS}&password=${encoded_password}"
@@ -32,6 +37,13 @@ setup_vnc_auth() {
 }
 
 setup_vnc_auth
+# Slicer and its extensions don't need the password.
+unset VNC_PASSWORD
+# Managed seats: only websockify (in this container) talks to the VNC port, and only the seat's
+# password is accepted (TurboVNC otherwise also offers Unix login and one-time passwords).
+if [ "${SLICER_GUI_MANAGED_SEAT:-0}" = "1" ]; then
+  VNC_EXTRA_ARGS+=(-localhost -securitytypes VNC)
+fi
 
 cleanup_stale_vnc_display() {
   local display_num="1"

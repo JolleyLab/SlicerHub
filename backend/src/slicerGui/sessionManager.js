@@ -1,5 +1,6 @@
 import Docker from 'dockerode';
 import http from 'http';
+import { randomBytes } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -22,6 +23,7 @@ import {
     readSlicerReadyFile
 } from './paths.js';
 import { clearSlicerGuiPendingOpen } from './stageFile.js';
+import { ensureSeatNetwork } from './seatNetwork.js';
 import {
     beginSession,
     createSessionToken,
@@ -45,8 +47,6 @@ const docker = new Docker({
     socketPath: process.env.DOCKER_HOST?.replace('unix://', '') || '/var/run/docker.sock'
 });
 
-// Seats live on their own network, isolated from trame-net (see docker-compose.yml).
-const NETWORK = process.env.SLICER_GUI_NETWORK || 'slicer-seat-net';
 const IMAGE = process.env.SLICER_GUI_IMAGE || 'slicer-web-slicer-gui:local';
 
 /** Host files bind-mounted into seats when SLICER_GUI_MOUNT_DEV_SCRIPTS=true. */
@@ -165,6 +165,48 @@ async function waitForSlicerSessionReady(userId, seatId, timeoutMs = READY_TIMEO
     throw new Error(`Full Slicer UI not ready yet (user ${userId} seat ${seatId})`);
 }
 
+/**
+ * Each seat gets its own VNC password, so knowing a seat's address isn't enough to watch it.
+ * VNC authentication only uses 8 characters (48 random bits here).
+ */
+function newVncPassword() {
+    return randomBytes(6).toString('base64url');
+}
+
+/** The password a running seat was started with (kept in its environment). */
+function vncPasswordOf(containerInfo) {
+    const entry = (containerInfo?.Config?.Env || []).find((e) => e.startsWith('VNC_PASSWORD='));
+    return entry ? entry.slice('VNC_PASSWORD='.length) : '';
+}
+
+/**
+ * Seat images label the start.sh/slicer-vnc.html contract they implement (Dockerfile.base).
+ * An older image ignores SLICER_GUI_MANAGED_SEAT and never gets the password to noVNC, so the
+ * viewer would hang on a blank screen: refuse it with a rebuild message instead.
+ */
+const SEAT_CONTRACT_LABEL = 'slicer-gui.seat-contract';
+const SEAT_CONTRACT = 2;
+let seatContractChecked = false;
+
+function devScriptsMounted() {
+    return Boolean((process.env.HOST_WORKSPACE_ROOT || '').trim())
+        && /^(1|true|yes)$/i.test(String(process.env.SLICER_GUI_MOUNT_DEV_SCRIPTS || '').trim());
+}
+
+async function assertSeatContract() {
+    // Mounted dev scripts replace the image's start.sh and slicer-vnc.html with this checkout's.
+    if (seatContractChecked || devScriptsMounted()) return;
+    const info = await docker.getImage(IMAGE).inspect();
+    const contract = Number(info.Config?.Labels?.[SEAT_CONTRACT_LABEL] || 0);
+    if (contract < SEAT_CONTRACT) {
+        throw new Error(
+            `Full Slicer image ${IMAGE} is older than this backend (seat contract ${contract}, `
+            + `needs ${SEAT_CONTRACT}). Rebuild it with slicer-gui-gpu/build.sh (base and adapter).`
+        );
+    }
+    seatContractChecked = true;
+}
+
 async function removeIfExists(containerName) {
     try {
         const container = docker.getContainer(containerName);
@@ -258,6 +300,8 @@ async function startOrReuseSeat({
     const containerName = slicerGuiContainerName(safeUserId, seatId);
     const dataDir = ensureSlicerGuiUserDir(safeUserId, seatId);
     clearSlicerGuiPendingOpen(safeUserId, seatId);
+    // Before any probe: the backend reaches the seat only through this network.
+    const network = await ensureSeatNetwork(containerName);
 
     const touchExistingLease = () => {
         const prior = getSession(SLICER_GUI, sessionKey);
@@ -268,8 +312,10 @@ async function startOrReuseSeat({
     try {
         const existing = docker.getContainer(containerName);
         const info = await existing.inspect();
-        if (info.State?.Running && forceNew) {
-            console.log(`Full Slicer ${containerName}: forceNew requested — removing existing session`);
+        // A seat started before per-seat passwords and networks: not isolated, so replace it.
+        const managed = (info.Config?.Env || []).includes('SLICER_GUI_MANAGED_SEAT=1');
+        if (info.State?.Running && (forceNew || !managed)) {
+            console.log(`Full Slicer ${containerName}: ${forceNew ? 'forceNew requested' : 'unmanaged seat'} — removing existing session`);
             clearSession(SLICER_GUI, sessionKey);
             clearSlicerReadyFile(safeUserId, seatId);
             await existing.remove({ force: true });
@@ -331,6 +377,7 @@ async function startOrReuseSeat({
                         sessionKey,
                         dataDir,
                         sessionToken: lease.sessionToken,
+                        vncPassword: vncPasswordOf(info),
                         reused: true,
                         lastLoadedFileId,
                         sceneLoaded,
@@ -355,15 +402,19 @@ async function startOrReuseSeat({
     clearSlicerReadyFile(safeUserId, seatId);
 
     const hostDataDir = hostBindPathForSlicerGuiDir(dataDir);
+    // No host /dev/shm: shared across seats it would let one read another's shared memory
+    // (Qt, Python multiprocessing). ShmSize below gives each seat its own.
     const binds = [
-        `${hostDataDir}:/home/slicer/data`,
-        '/dev/shm:/dev/shm'
+        `${hostDataDir}:/home/slicer/data`
     ];
+    const vncPassword = newVncPassword();
     const env = [
         'NVIDIA_VISIBLE_DEVICES=all',
         'NVIDIA_DRIVER_CAPABILITIES=all',
-        `VNC_ALLOW_NO_PASSWORD=${process.env.VNC_ALLOW_NO_PASSWORD || 'true'}`,
-        `VNC_PASSWORD=${process.env.VNC_PASSWORD || ''}`,
+        // start.sh: require this password, keep it out of the seat's pages, VNC on loopback only.
+        'SLICER_GUI_MANAGED_SEAT=1',
+        'VNC_ALLOW_NO_PASSWORD=false',
+        `VNC_PASSWORD=${vncPassword}`,
         `DISPLAY_WIDTH=${process.env.SLICER_GUI_DISPLAY_WIDTH || '1920'}`,
         `DISPLAY_HEIGHT=${process.env.SLICER_GUI_DISPLAY_HEIGHT || '1080'}`,
         'SLICER_SIMPLIFIED_VIEWER_PATH=/opt/slicer-modules/SimplifiedViewer'
@@ -415,10 +466,7 @@ async function startOrReuseSeat({
             'MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA'
         );
     }
-    const mountDevScripts = /^(1|true|yes)$/i.test(
-        String(process.env.SLICER_GUI_MOUNT_DEV_SCRIPTS || '').trim()
-    );
-    if (hostWorkspace && mountDevScripts) {
+    if (devScriptsMounted()) {
         const workspaceRoot = hostWorkspace.replace(/\/$/, '');
         for (const [rel, dest] of DEV_SCRIPT_MOUNTS) {
             binds.push(`${toDockerBindPath(`${workspaceRoot}/${rel}`)}:${dest}:ro`);
@@ -426,6 +474,9 @@ async function startOrReuseSeat({
         env.push('SLICER_ADDONS_FILE=/usr/local/bin/slicer-addons.json');
     }
 
+    await assertSeatContract();
+    // Again, just before use: reconcile or a concurrent stop may have removed it meanwhile.
+    await ensureSeatNetwork(containerName);
     console.log(`Starting Full Slicer session ${containerName}`);
 
     const container = await docker.createContainer({
@@ -452,7 +503,7 @@ async function startOrReuseSeat({
         },
         NetworkingConfig: {
             EndpointsConfig: {
-                [NETWORK]: {}
+                [network]: {}
             }
         },
         Tty: true,
@@ -514,6 +565,7 @@ async function startOrReuseSeat({
         sessionKey,
         dataDir,
         sessionToken: lease.sessionToken,
+        vncPassword,
         reused: false,
         sceneLoaded: false,
         lastLoadedFileId: null,
@@ -521,7 +573,7 @@ async function startOrReuseSeat({
     };
 }
 
-/** Ensure a per-user seat container is running on the seat network. */
+/** Ensure a per-user seat container is running on its own network. */
 export async function ensureSlicerGuiSession({
     userId,
     seatId = null,

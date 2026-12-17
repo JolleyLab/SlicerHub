@@ -2,7 +2,7 @@ import { endSession, getSession, listExpiredSessions } from './leaseRegistry.js'
 import { getWatchdogIntervalMs } from './config.js';
 import { slicerGuiProvider } from './providers/slicerGui.js';
 
-/** @type {Map<string, { kind: string, stop: Function, listOrphans?: Function }>} */
+/** @type {Map<string, { kind: string, stop: Function, listOrphans?: Function, reconcile?: Function }>} */
 const providers = new Map([
     [slicerGuiProvider.kind, slicerGuiProvider]
 ]);
@@ -45,6 +45,11 @@ export async function pruneExpiredViewerSessions() {
                     );
                 }
             }
+        }
+        try {
+            await provider.reconcile?.();
+        } catch (err) {
+            console.warn(`Failed to reconcile ${provider.kind} resources:`, err.message);
         }
     }
 }
