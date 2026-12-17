@@ -11,9 +11,11 @@ caseFiles/{uploadId}
 | `STORAGE_BACKEND` | Status | Where |
 |---|---|---|
 | `local` (default) | In use | `backend/caseFiles/` on disk (kept out of git and out of the backend image) |
-| `object` | Planned | Any S3-API store (MinIO, R2, B2, Azure via an S3 endpoint) |
+| `object` | Planned; today it warns and uses local disk | Azure Blob Storage, or an S3-API store (AWS S3, MinIO, R2, B2) |
 
-The contract is `backend/src/storage/contract.js`. For object storage: implement `storage/objectStorage.js` with any S3-API client, wire it in `storage/index.js`, and return signed URLs from `getPresignedReadUrl()` so browsers download directly. Planned settings: `OBJECT_STORAGE_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY`, `_PREFIX`, `_FORCE_PATH_STYLE`, `_REGION`. Uploads would then use an S3 or Azure TUS data store in place of `@tus/file-store` (no route changes).
+The contract is `backend/src/storage/contract.js`. For object storage: implement the contract in an adapter, wire it in `storage/index.js`, and return signed URLs from `getPresignedReadUrl()` so browsers download directly. Azure Blob has no S3 endpoint, so it needs its own adapter (Azure's SDK, signed in with a managed identity); one S3 adapter covers the rest. Planned settings for the S3 adapter: `OBJECT_STORAGE_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY`, `_PREFIX`, `_FORCE_PATH_STYLE`, `_REGION`.
+
+With object storage, uploads would keep using `@tus/file-store`, on a staging disk that survives restarts. A file would move to object storage once it has finished uploading and passed any checks. Opening a file in Full Slicer reads it from local disk today, so it would need to fetch it from object storage first. The plan, including cheaper tiers for archived cases: [hosting.md](./hosting.md#file-storage-and-tiers).
 
 ## Uploads
 
