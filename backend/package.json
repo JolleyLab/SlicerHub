@@ -13,7 +13,7 @@
         "@tus/server": "^2.4.6",
         "cookie-parser": "^1.4.6",
         "cors": "^2.8.5",
-        "dockerode": "^4.0.9",
+        "dockerode": "^5.0.1",
         "dotenv": "^17.2.3",
         "express": "^5.2.1",
         "heic-convert": "^2.1.0",
