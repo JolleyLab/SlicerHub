@@ -1,6 +1,7 @@
 /**
  * Full Slicer copies each case file it opens into the person's seat folder
- * (`pl-<attachmentId>-<name>`, stageFile.js), and those copies outlive the session.
+ * (`pl-<attachmentId>-<name>`, stageFile.js). They stay while the seat runs, parked included, and
+ * one changed in Slicer stays after it stops (removeUnchangedCopies).
  * When someone loses access to a case (removed from the case or from a group that had it,
  * or the case/file was deleted), its copies are deleted and a running seat holding them is
  * stopped, so the data isn't reachable from Slicer's file dialog or the open scene.

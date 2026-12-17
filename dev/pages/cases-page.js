@@ -1839,6 +1839,7 @@ export class CasesPage extends LitElement {
                 fileName: this.currentFileName,
                 vncPath: data.vncPath || data.slicerGuiUrl || '',
                 sessionToken: this._viewerSessionToken,
+                vncPassword: data.vncPassword || '',
                 seatId: this._viewerSeatId,
                 simplified: this.viewerSimplified,
                 embed: true,

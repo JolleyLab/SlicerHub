@@ -5,10 +5,15 @@ import {
     slicerGuiContainerNameFromSessionKey,
     parseSlicerGuiSessionKey
 } from '../../slicerGui/paths.js';
+import { removeUnchangedCopies } from '../../slicerGui/stageFile.js';
+import { reconcileSeatNetworks, removeSeatNetwork } from '../../slicerGui/seatNetwork.js';
 
 const docker = new Docker({
     socketPath: process.env.DOCKER_HOST?.replace('unix://', '') || '/var/run/docker.sock'
 });
+
+/** A new container gets its session only once Docker has started it: not an orphan before that. */
+const ORPHAN_GRACE_MS = 60 * 1000;
 
 async function removeIfExists(containerName) {
     try {
@@ -50,6 +55,7 @@ export async function listPerUserSlicerGuiContainers() {
                 sessionKey,
                 containerName: name,
                 state: item.State,
+                createdAt: item.Created * 1000,
                 seatId
             };
         });
@@ -58,6 +64,13 @@ export async function listPerUserSlicerGuiContainers() {
 export async function stopSlicerGuiContainer({ sessionKey }) {
     const containerName = slicerGuiContainerNameFromSessionKey(sessionKey);
     await removeIfExists(containerName);
+    try {
+        const { userId, seatId, legacy } = parseSlicerGuiSessionKey(sessionKey);
+        if (!legacy) removeUnchangedCopies(userId, seatId);
+    } catch (err) {
+        console.warn(`Full Slicer: couldn't remove file copies of ${containerName}:`, err.code || err.message);
+    }
+    await removeSeatNetwork(containerName);
     return { stopped: true, containerName };
 }
 
@@ -79,6 +92,11 @@ export const slicerGuiProvider = {
     },
     async listOrphans() {
         const running = await listPerUserSlicerGuiContainers();
-        return running.filter(({ sessionKey }) => !getSession(SESSION_KINDS.SLICER_GUI, sessionKey));
+        return running.filter(({ sessionKey, createdAt }) => Date.now() - createdAt > ORPHAN_GRACE_MS
+            && !getSession(SESSION_KINDS.SLICER_GUI, sessionKey));
+    },
+    /** Seat networks left behind by a failed start, and peers dropped by a container recreate. */
+    async reconcile() {
+        await reconcileSeatNetworks();
     }
 };

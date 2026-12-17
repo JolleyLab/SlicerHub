@@ -63,6 +63,7 @@ export function buildSlicerGuiLoaderUrl({
     fileName = '',
     vncPath = '',
     sessionToken = '',
+    vncPassword = '',
     seatId = null,
     simplified = false,
     embed = false,
@@ -122,6 +123,10 @@ export function buildSlicerGuiLoaderUrl({
         /* keep as-is */
     }
     loader.searchParams.set('vnc', vncParam);
+    // The seat's VNC password rides in the fragment: browsers never send it to a server.
+    if (vncPassword) {
+        loader.hash = new URLSearchParams({ vncPassword }).toString();
+    }
     return loader.href;
 }
 
