@@ -7,7 +7,7 @@ Keycloak owns accounts: sign-in, sign-up, email verification, password reset and
 | # | Question | Decision |
 |---|---|---|
 | 1 | What Keycloak does | As much as possible. SlicerHub keeps only what Keycloak can't do: approving new accounts, and case invites. |
-| 2 | MFA | Configured, not required. Require OTP, at least for admins, before the site holds real people's accounts on the internet (a setting in `setup-keycloak.mjs`). |
+| 2 | MFA | Not required during the pilot (decided December 2026), while data is de-identified and users are a small, known group. Revisit when the first of these happens: institutional sign-in is connected; real patient data, or anything that might identify someone, is going in; people outside the pilot group get accounts. Then require it at least for admins and for anyone who signs in with a SlicerHub password. |
 | 3 | Session timeouts | 30 min idle, counting only real use; 12 h before the password is asked again (OWASP; NIST SP 800-63B AAL2). |
 | 4 | Procedure mode | Up to 24 h (a constant in code); sites may set less. |
 | 5 | Sign-out | OIDC RP-initiated logout with `id_token_hint`, plus back-channel logout so a session ended in Keycloak ends in SlicerHub at once. |
@@ -38,7 +38,8 @@ Every request re-checks the account in Keycloak at most every 5 minutes (`auth/a
 |---|---|
 | Request access | Keycloak sign-up (first name, last name, email, affiliation, intended use) → verify email → sign in → "Access pending approval". The first `/api/auth/me` creates a review item and notifies reviewers. |
 | Approval gate | Using SlicerHub needs the realm role `app-user`. Without it an account can only call `/api/auth/me`, the activity ping, sign-out and its theme preference; everything else is 403 `ACCESS_PENDING`. Approving grants `app-user` (and `app-org-admin` if chosen); rejecting deletes the Keycloak account. Affiliation and intended use are removed 30 days after the decision. |
-| Forgot / change password | Keycloak's pages. Change password runs Keycloak's update-password action in a popup; procedure mode carries over. |
+| Forgot password | Off since December 2026 because of CVE-2026-18963, a reset without the emailed link (`resetPasswordAllowed` in `setup-keycloak.mjs`). Meanwhile, an admin sends a reset email from the Keycloak admin console: the user's **Credentials** tab → **Credential Reset** → **Update Password**. |
+| Change password | Keycloak's pages. Change password runs Keycloak's update-password action in a popup; procedure mode carries over. |
 | Invite a new email | SlicerHub creates the Keycloak account (verify email + set password required), grants `app-user` and the case role, and Keycloak emails a setup link. The invite is accepted at first sign-in. An invite never used expires after `CASE_INVITE_TTL_DAYS` (7), and an account never set up is deleted. |
 | Hospital SSO | Add the hospital as a Keycloak identity provider (SAML or OIDC). First-time SSO users go through the same approval gate; a matching verified email links to the existing account. No hospital is configured yet; write the on-site guide with the first one. |
 
@@ -97,7 +98,7 @@ Checked on every case route (`utils/caseAccess.js`, `assertCaseAccess`) and on e
 
 ## Security and privacy
 
-- Exposed to the internet: Keycloak's sign-in, registration and reset pages. Mitigated by the blocked admin console, brute-force detection, nginx rate limits, production mode, TLS at Cloudflare and keeping Keycloak patched.
+- Exposed to the internet: Keycloak's sign-in and registration pages (password reset is off). Mitigated by the blocked admin console, brute-force detection, nginx rate limits, production mode, TLS at Cloudflare and keeping Keycloak patched.
 - Procedure mode risk (accepted): anyone at the workstation acts as the user; mitigated by the fresh password, the acknowledgment, the banner, the cap, audit events and a site switch.
 - Keycloak login events include IP address and client, kept 30 days for security investigations (state this in the privacy notice). The app stores no IP, user agent or login identity: sessions hold the user id, times, the Keycloak session id and the encrypted ID token, all deleted with the session.
 - The theme cookie identifies no one. PHI handling is unchanged.

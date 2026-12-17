@@ -20,7 +20,7 @@
         "jose": "6.2.13",
         "jsonwebtoken": "^9.0.2",
         "multer": "^2.0.2",
-        "nodemailer": "^6.10.1",
+        "nodemailer": "^10.6.7",
         "payload": "^3.94.2",
         "pg": "^8.11.0",
         "undici": "^7.30.5"
