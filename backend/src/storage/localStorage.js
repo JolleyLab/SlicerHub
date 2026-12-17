@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { createReadStream } from 'fs';
 import { CASE_KEY_PREFIX, AVATAR_KEY_PREFIX, WORKFLOW_ICON_KEY_PREFIX, ALLOWED_KEY_ROOTS } from './contract.js';
 
 class LocalStorage {
@@ -47,8 +46,13 @@ class LocalStorage {
         return { key: this.normalizeKey(key), bytes: buffer.length, contentType };
     }
 
+    /** Rejects if the file can't be opened (ENOENT: missing). */
     async openReadStream(key) {
-        return createReadStream(this.resolvePath(key));
+        const file = await fs.promises.open(this.resolvePath(key), 'r');
+        const stream = file.createReadStream();
+        // A stream error nobody listens for would end the whole process.
+        stream.on('error', (err) => console.error('[storage] read failed:', err.code || err.message));
+        return stream;
     }
 
     async stat(key) {
@@ -64,11 +68,12 @@ class LocalStorage {
         return null;
     }
 
+    /** Throws if the file is still there afterwards; one already gone is fine. */
     async delete(key) {
         const resolved = this.resolvePath(key);
-        if (fs.existsSync(resolved)) {
-            fs.unlinkSync(resolved);
-        }
+        fs.rmSync(resolved, { force: true });
+        // @tus/file-store keeps an upload's details, its original name included, beside the file.
+        fs.rmSync(`${resolved}.json`, { force: true });
     }
 
     /**

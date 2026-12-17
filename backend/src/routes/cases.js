@@ -2,7 +2,7 @@ import path from 'path';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { getPayloadClient, requirePayload } from '../payload/index.js';
-import { ValidationError, NotFoundError, ForbiddenError } from '../utils/errors.js';
+import { ValidationError, NotFoundError, ForbiddenError, InternalError } from '../utils/errors.js';
 import storage from '../storage/index.js';
 import { attachmentOpenFlags } from '../utils/attachmentFlags.js';
 import { assertCaseAccess, getCaseRoleForSub, visibleCases } from '../utils/caseAccess.js';
@@ -27,7 +27,7 @@ import { normalizeViewerReleaseMode } from '../sessions/config.js';
 import { SESSION_KINDS } from '../sessions/kinds.js';
 import { msg } from '../i18n/index.js';
 import { sanitizeStartupConfig, SIMPLIFIED_VIEWER_MODULE } from '../services/workflows.js';
-import { enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat } from '../slicerGui/caseAccessGuard.js';
+import { enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat, noteFileReplaced } from '../slicerGui/caseAccessGuard.js';
 
 const MENTION_RE = /(?:^|[^/\w])@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 
@@ -69,6 +69,22 @@ function parseOptionalSeatId(raw) {
     return n;
 }
 
+
+/**
+ * Delete an attachment's stored file, then its record. If the file can't be deleted the record
+ * stays, so it's still listed and can be deleted again, rather than left on disk unseen.
+ * @returns {Promise<boolean>} whether it's gone
+ */
+async function removeAttachment(payload, att) {
+    try {
+        await storage.delete(att.storage_key);
+    } catch (err) {
+        console.error(`[cases] couldn't delete the stored file of attachment ${att.id}:`, err?.code || err?.message);
+        return false;
+    }
+    await payload.delete({ collection: 'attachments', id: att.id });
+    return true;
+}
 
 export default function casesRoutes(app) {
     const auth = [authenticateToken, requirePayload];
@@ -283,7 +299,7 @@ export default function casesRoutes(app) {
 
     /**
      * Delete a case. Owner or admin only.
-     * Also deletes all attachments and their stored files.
+     * Also deletes all attachments and their stored files; the case stays if any file can't be deleted.
      */
     app.delete('/api/cases/:id', ...auth, asyncHandler(async (req, res) => {
         const payload  = getPayloadClient();
@@ -291,15 +307,17 @@ export default function casesRoutes(app) {
         if (!existing) throw new NotFoundError('Case not found');
         await assertCaseAccess(existing, req, 'admin');
 
-        // Remove attachment files from storage before deleting records
         const attachments = await payload.find({
             collection: 'attachments',
             where: { case: { equals: req.params.id } },
-            limit: 1000,
+            depth: 0,
+            pagination: false,
         });
+        let allRemoved = true;
         for (const att of attachments.docs) {
-            await storage.delete(att.storage_key).catch(() => {});
+            if (!await removeAttachment(payload, att)) allRemoved = false;
         }
+        if (!allRemoved) throw InternalError.fromKey('file.case_delete_failed');
 
         // These `case` columns are NOT NULL with ON DELETE SET NULL, so leftover rows block the delete.
         const caseWhere = { case: { equals: Number(req.params.id) } };
@@ -355,35 +373,50 @@ export default function casesRoutes(app) {
             throw new NotFoundError('Attachment not found');
         }
 
+        // Case files may hold identifying details: browsers keep no copy in their cache, so
+        // nothing is left behind on a shared computer after sign-out.
+        res.setHeader('Cache-Control', 'no-store');
         const presigned = await storage.getPresignedReadUrl(att.storage_key, 300);
         if (presigned) {
             return res.redirect(302, presigned);
         }
 
-        const stream = await storage.openReadStream(att.storage_key);
+        const stream = await storage.openReadStream(att.storage_key).catch((err) => {
+            throw err?.code === 'ENOENT' ? NotFoundError.fromKey('file.missing_on_server') : err;
+        });
         res.setHeader('Content-Type',        att.mime_type || 'application/octet-stream');
         res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(att.original_filename)}"`);
         if (att.size_bytes) res.setHeader('Content-Length', att.size_bytes);
+        stream.on('error', () => res.destroy()); // cut short, so the browser sees a failed download
+        res.on('close', () => stream.destroy()); // cancelled: let go of the file
         stream.pipe(res);
     }));
 
     /**
-     * Delete an attachment. Owner or admin only.
+     * Delete an attachment. Its uploader (while they can still edit the case) or a case admin.
+     * ?replacedBy=<attachment id>: a save replaced it with that file of the same case, so Full Slicer
+     * seats that have it open carry on (caseAccessGuard.js).
      */
     app.delete('/api/cases/:id/attachments/:attachmentId', ...auth, asyncHandler(async (req, res) => {
         const payload = getPayloadClient();
 
         const caseDoc = await payload.findByID({ collection: 'cases', id: req.params.id });
         if (!caseDoc) throw new NotFoundError('Case not found');
-        await assertCaseAccess(caseDoc, req, 'admin');
+        const role = await assertCaseAccess(caseDoc, req, 'collaborator');
 
         const att = await payload.findByID({ collection: 'attachments', id: req.params.attachmentId });
         if (!att || String(att.case?.id ?? att.case) !== String(req.params.id)) {
             throw new NotFoundError('Attachment not found');
         }
 
-        await storage.delete(att.storage_key).catch(() => {});
-        await payload.delete({ collection: 'attachments', id: req.params.attachmentId });
+        if (role !== 'admin' && (!req.user.keycloakSub || att.uploaded_by !== req.user.keycloakSub)) throw new ForbiddenError();
+
+        if (isDocId(req.query?.replacedBy)) {
+            const newer = await payload.findByID({ collection: 'attachments', id: req.query.replacedBy, depth: 0, disableErrors: true });
+            if (newer && String(newer.case?.id ?? newer.case) === String(req.params.id)) noteFileReplaced(att.id, newer.id);
+        }
+
+        if (!await removeAttachment(payload, att)) throw InternalError.fromKey('file.delete_failed');
         res.status(204).end();
     }));
 

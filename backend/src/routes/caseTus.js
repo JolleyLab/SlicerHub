@@ -40,7 +40,7 @@ export function registerCaseTusRoute(app, payload) {
         relativeLocation: true,
         datastore,
         // A finished upload is a case attachment; it is removed through the
-        // attachments API (case admin only), never by a TUS DELETE.
+        // attachments API (its uploader or a case admin), never by a TUS DELETE.
         disableTerminationForFinishedUploads: true,
 
         // Build Location: /api/cases/{caseId}/files/tus/{uploadId}
