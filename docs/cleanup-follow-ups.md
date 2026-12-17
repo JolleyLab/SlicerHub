@@ -17,7 +17,6 @@ All direct npm dependencies of `backend`, `dev` and `payload-admin` are MIT, ISC
 
 ## Dependencies to remove
 
-- **`es-dev-server` is deprecated.** Its successor is `@web/dev-server` (MIT, same team). Swap when convenient. It also pulls in `intersection-observer` (W3C-20150513, a permissive license), which `npm run licenses:check` in `dev/` rejects; add it to the allow-list or drop it with the swap.
 - **Backend:** `sharp` and `pg` aren't imported (Payload's Postgres adapter brings its own `pg`).
 
 ## Code

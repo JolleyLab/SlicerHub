@@ -11,6 +11,17 @@
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://rsms.me/">
   <link rel="stylesheet" href="https://rsms.me/inter/inter.css">
+  <!-- Where browsers find the npm packages the code imports by name. Add new ones here and to package.json. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "lit-element": "/node_modules/lit-element/lit-element.js",
+        "lit-html": "/node_modules/lit-html/lit-html.js",
+        "lit-html/": "/node_modules/lit-html/",
+        "sortablejs": "/node_modules/sortablejs/modular/sortable.esm.js"
+      }
+    }
+  </script>
   <script type="module" src="./app-shell.js"></script>
   <style>
     html {

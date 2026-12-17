@@ -200,7 +200,7 @@ One codebase, with Compose as the default and each cloud as an optional way to d
 
 **What's missing, in order:**
 
-1. **Separate development and production setups.** `docker-compose.yml` mounts the source code and runs a development server for the frontend; that belongs in a development-only file.
+1. **Separate development and production setups.** `docker-compose.yml` mounts the source code into the containers, which belongs in a development-only file. (The frontend image already works without the mount.)
 2. **Automated tests on each change.** The repo has no CI workflows.
 3. **Versioned releases,** with upgrade notes and a tested way back, especially for database changes. Sites update from source today.
 4. **The Full Slicer image.** It isn't published until the NVIDIA terms are reviewed ([licenses/README.md](../licenses/README.md)), so each site builds its own for now.
