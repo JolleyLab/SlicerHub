@@ -9,7 +9,7 @@ import '../components/page-content-message.js';
 import '../components/file-list-row.js';
 import '../components/comments-panel.js';
 import '../components/app-dialog.js';
-import { friendlyCasesError } from '../services/cases.js';
+import { friendlyCasesError, getCase } from '../services/cases.js';
 import { API_URL } from '../config.js';
 import { parseNodeIdsRepr, selectModulePython } from '../services/slicerBridgeUtils.js';
 import {
@@ -24,6 +24,10 @@ import '../components/people-dialog.js';
 import '../components/list-filter-tools.js';
 import '../components/overflow-menu.js';
 import '../components/case-settings.js';
+import '../components/case-subject.js';
+import '../components/subject-picker.js';
+import '../components/badge-pill.js';
+import { groupCasesBySubject, sortBySubject } from '../utils/subjectGroups.js';
 import { VIEWER, SIMPLIFIED_VIEWER_MODULE, workflowsAddingExtensions } from '../utils/openWith.js';
 import { CaseWorkflowsController } from '../controllers/caseWorkflowsController.js';
 import { ICON_TRASH, ICON_DOWNLOAD } from '../utils/icons.js';
@@ -54,6 +58,13 @@ import {
 } from '../utils/viewerActivity.js';
 import { classifySlicerLoadError, isUnrecognisedFormat, UnrecognisedFormatError } from '../services/slicerErrors.js';
 
+/** The case list's sort choices: the shared ones, and by subject (offered once any case has one). */
+const SORT_BY_SUBJECT = Object.freeze({ value: 'subject', label: t('cases.sortSubject'), ariaLabel: t('cases.sortSubjectAria') });
+const CASE_SORT_OPTIONS = Object.freeze([...LIST_SORT_OPTIONS, SORT_BY_SUBJECT]);
+
+/** A new case's subject unless one is chosen (subject-picker). */
+const NO_SUBJECT = Object.freeze({ kind: 'none' });
+
 const attachmentFileName = (attachment) => attachment?.filenameDownload || attachment?.name || 'attachment';
 
 function formatDateTime(value) {
@@ -70,6 +81,24 @@ function formatDateTime(value) {
 }
 
 const CASE_COMMENT_SEEN_STORAGE_KEY = 'slicer.caseCommentSeen.v1';
+/** The case list's "Group by subject" choice, kept on this device. */
+const CASE_LIST_GROUPED_STORAGE_KEY = 'slicer.caseListGrouped.v1';
+
+function readCaseListGrouped() {
+    try {
+        return localStorage.getItem(CASE_LIST_GROUPED_STORAGE_KEY) === '1';
+    } catch (_) {
+        return false;
+    }
+}
+
+function writeCaseListGrouped(grouped) {
+    try {
+        localStorage.setItem(CASE_LIST_GROUPED_STORAGE_KEY, grouped ? '1' : '0');
+    } catch (_) {
+        /* ignore quota / private mode */
+    }
+}
 
 function readCaseCommentSeenMap() {
     try {
@@ -89,6 +118,9 @@ function writeCaseCommentSeenMap(map) {
         /* ignore quota / private mode */
     }
 }
+
+/** The most cases the subject filter loads; the bar says when a subject has more. */
+const SUBJECT_FILTER_LIMIT = 200;
 
 /**
  * Cases UI: case cards landing, detail with attachments + comments + people.
@@ -112,6 +144,10 @@ export class CasesPage extends LitElement {
             sessionMeta: { type: Object },
             savingCollaborators: { type: Boolean },
             selectedCaseId: { type: String },
+            /** The case list shows only this subject's cases (?subject=); an open case goes back to it. */
+            subjectFilterId: { type: String },
+            /** { id, code, loading, error, mergedFrom? } for subjectFilterId. */
+            subjectFilter: { state: true },
             openingAttachmentId: { type: String },
             postingComment: { type: Boolean },
             showIframe: { type: Boolean },
@@ -129,6 +165,9 @@ export class CasesPage extends LitElement {
             showNewCaseForm: { type: Boolean },
             newCaseTitle: { type: String },
             newCaseDescription: { type: String },
+            /** The New Case form's subject-picker: { choice, ready }, and the choice it starts with. */
+            newCaseSubject: { type: Object },
+            newCaseInitialChoice: { type: Object },
             creatingCase: { type: Boolean },
             newCaseError: { type: String },
             // Archive
@@ -158,6 +197,7 @@ export class CasesPage extends LitElement {
             // Cases list sort / search
             caseSortOrder: { type: String },
             caseSearchQuery: { type: String },
+            caseListGrouped: { type: Boolean },
             /** Unresolved invites for the open case (People button badge). */
             pendingInviteCount: { type: Number },
             isSavingScene: { type: Boolean },
@@ -165,7 +205,7 @@ export class CasesPage extends LitElement {
             _backgroundSave: { type: Object },
             saveIndicatorMessage: { type: String },
             _saveAsNewName: { type: String },
-            _mcsSaveDefaultName: { type: String },
+            _sceneCopyName: { type: String },
             errorDialogTitle: { type: String },
             errorDialogMessage: { type: String },
             errorDialogOffer: { attribute: false },
@@ -184,6 +224,8 @@ export class CasesPage extends LitElement {
         this.sessionMeta = null;
         this.savingCollaborators = false;
         this.selectedCaseId = '';
+        this.subjectFilterId = '';
+        this.subjectFilter = null;
         this.openingAttachmentId = '';
         this.postingComment = false;
         this.showIframe = false;
@@ -222,8 +264,10 @@ export class CasesPage extends LitElement {
         this.saveIndicatorTimeout = null;
         this.saveIndicatorActivityCleanup = null;
         this._saveAsNewResolver = null;
-        this._mcsSaveDefaultName = '';
-        this._mcsSaveResolver = null;
+        this._sceneCopyName = '';
+        this._sceneCopyResolver = null;
+        // Overwrite saves by the attachment they replace: { abortCtrl, settled } (see _runBackgroundSave).
+        this._overwrites = new Map();
         this._lastSavedAttachmentId = null;
         this.errorDialogTitle = '';
         this.errorDialogMessage = '';
@@ -242,6 +286,7 @@ export class CasesPage extends LitElement {
         this.showNewCaseForm = false;
         this.newCaseTitle = '';
         this.newCaseDescription = '';
+        this.newCaseInitialChoice = NO_SUBJECT;
         this.creatingCase = false;
         this.newCaseError = '';
         // Archive
@@ -272,6 +317,7 @@ export class CasesPage extends LitElement {
         // Cases list sort / search
         this.caseSortOrder = 'newest';
         this.caseSearchQuery = '';
+        this.caseListGrouped = readCaseListGrouped();
         this.pendingInviteCount = 0;
         // Access to the open case can end while it's on screen (removed from the case or
         // from a group that had it): checked every minute and when the tab comes back.
@@ -290,12 +336,16 @@ export class CasesPage extends LitElement {
         return new URLSearchParams(location.search).get('case') || '';
     }
 
-    _buildCaseUrl(caseId) {
+    _getSubjectIdFromUrl() {
+        return new URLSearchParams(location.search).get('subject') || '';
+    }
+
+    /** The URL for a case (or the list), with the list filtered to subject `subjectId` (or not). */
+    _buildCaseUrl(caseId, subjectId = this.subjectFilterId) {
         const url = new URL(location.href);
-        if (caseId) {
-            url.searchParams.set('case', caseId);
-        } else {
-            url.searchParams.delete('case');
+        for (const [key, value] of [['case', caseId], ['subject', subjectId]]) {
+            if (value) url.searchParams.set(key, value);
+            else url.searchParams.delete(key);
         }
         url.searchParams.delete('viewer');
         return url.toString();
@@ -332,6 +382,7 @@ export class CasesPage extends LitElement {
 
         const caseId = event.state?.caseId ?? this._getCaseIdFromUrl();
         this.selectedCaseId = caseId || '';
+        this.subjectFilterId = this._getSubjectIdFromUrl();
         this.errorMessage = '';
     }
 
@@ -342,6 +393,7 @@ export class CasesPage extends LitElement {
         // Restore case from URL; strip ?viewer — the container is gone after a reload
         const initialCaseId = this._getCaseIdFromUrl();
         if (initialCaseId) this.selectedCaseId = initialCaseId;
+        this.subjectFilterId = this._getSubjectIdFromUrl();
         if (new URLSearchParams(location.search).has('viewer')) {
             history.replaceState({ caseId: initialCaseId }, '', this._buildCaseUrl(initialCaseId));
         }
@@ -399,6 +451,12 @@ export class CasesPage extends LitElement {
         super.disconnectedCallback();
     }
 
+    willUpdate(changed) {
+        super.willUpdate(changed);
+        // Upload outcomes belong to the case they happened in.
+        if (changed.has('selectedCaseId')) this.uploadError = '';
+    }
+
     updated(changed) {
         if (changed.has('showIframe')) this.syncViewerFocus();
         if (changed.has('selectedCaseId')) {
@@ -408,6 +466,10 @@ export class CasesPage extends LitElement {
         if (changed.has('selectedCaseId') || this.selectedCaseId) {
             this.syncDetailLayoutObserver();
         }
+        // While the list loads, loadCases does this once it's in. Not again for a filter already
+        // loaded under its new id (an old, merged subject's id was followed).
+        if (changed.has('subjectFilterId') && !this.loading
+            && (this.subjectFilter?.id !== this.subjectFilterId || this.subjectFilter?.loading)) this._loadSubjectFilter();
     }
 
     /** Stack attachments/comments when the case content column is tablet-narrow. */
@@ -537,39 +599,136 @@ export class CasesPage extends LitElement {
     async loadCases() {
         this.loading = true;
         this.errorMessage = '';
-        const keepSelected = this.selectedCaseId;
         try {
             const data = await listCases({ limit: 50 });
             this.cases = Array.isArray(data.cases) ? data.cases : [];
             this.sessionMeta = data.meta || null;
-            if (keepSelected && !this.cases.some((row) => String(row.id) === String(keepSelected))) {
+            // Read now, not before the request: a deep link may have opened a case meanwhile.
+            const keepSelected = this.selectedCaseId;
+            const openRow = keepSelected
+                && (this.cases.find((row) => String(row.id) === String(keepSelected)) || await this._addCaseOutsideList(keepSelected));
+            if (keepSelected && !openRow) {
                 this.selectedCaseId = '';
             } else if (keepSelected) {
-                const openRow = this.cases.find((row) => String(row.id) === String(keepSelected));
-                if (openRow) this.markCaseCommentsSeen(openRow);
+                this.markCaseCommentsSeen(openRow);
                 this.loadCaseAttachments(keepSelected);
                 this.loadCaseComments(keepSelected);
                 this.loadCaseCollaborators(keepSelected);
             }
+            if (this.subjectFilterId) this._loadSubjectFilter();
         } catch (err) {
             this.cases = [];
             this.sessionMeta = null;
             this.errorMessage = this.userFacingError(err, t('cases.loadFailed'));
+            // The subject filter waits for the list; settle it, or "Loading" would stay up.
+            if (this.subjectFilterId) this.subjectFilter = { ...this.subjectFilter, id: this.subjectFilterId, loading: false, error: '' };
         } finally {
             this.loading = false;
         }
     }
 
-    openCase(caseId) {
+    /** Open a case; `subjectId`: the list was filtered to that subject, and Back returns to it so. */
+    openCase(caseId, { subjectId = '' } = {}) {
         this.selectedCaseId = caseId;
+        this.subjectFilterId = subjectId;
         this.errorMessage = '';
         const caseRow = this.cases.find((row) => String(row.id) === String(caseId));
         if (caseRow) this.markCaseCommentsSeen(caseRow);
+        else this._addCaseOutsideList(caseId).then((row) => row && this.markCaseCommentsSeen(row));
         history.pushState({ caseId }, '', this._buildCaseUrl(caseId));
         this.refreshPendingInviteCount();
         this.loadCaseAttachments(caseId);
         this.loadCaseComments(caseId);
         this.loadCaseCollaborators(caseId);
+    }
+
+    /**
+     * A case the list didn't bring (it has only the most recent cases; a subject page lists them
+     * all): fetched and added to it, or null if it can't be opened.
+     */
+    async _addCaseOutsideList(caseId) {
+        try {
+            const row = await getCase(caseId);
+            const already = this.cases.find((r) => String(r.id) === String(row.id));
+            if (already) return already;
+            this.cases = [...this.cases, row];
+            return row;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    /** Show only the cases of `subject` ({ id, code? }) in the list (?subject=). */
+    filterBySubject(subject) {
+        this.handleCancelNewCase();
+        this.closeListFilterMenus();
+        this.attachmentSearchQuery = '';
+        this.pendingInviteCount = 0;
+        this.selectedCaseId = '';
+        this.errorMessage = '';
+        const id = String(subject?.id ?? '');
+        if (id && id !== this.subjectFilterId) this.subjectFilter = { id, code: subject.code || '', loading: true, error: '' };
+        this.subjectFilterId = id;
+        history.pushState({}, '', this._buildCaseUrl('', id));
+        // The control used is gone (a case page) or moved: focus what the list now shows.
+        this._focusAfterRender('#subject-filter-label');
+    }
+
+    clearSubjectFilter() {
+        this.handleCancelNewCase();
+        this.subjectFilterId = '';
+        history.pushState({}, '', this._buildCaseUrl('', ''));
+        this._focusAfterRender('.page-heading');
+    }
+
+    /** Focus `selector` (tabindex="-1" if not focusable) once the page has rendered. */
+    _focusAfterRender(selector) {
+        this.updateComplete.then(() => this.renderRoot.querySelector(selector)?.focus());
+    }
+
+    /**
+     * All of the filter subject's cases the user can see (the list has only the most recent cases),
+     * added to the list, and the subject's code for the filter bar.
+     */
+    async _loadSubjectFilter() {
+        const id = this.subjectFilterId;
+        if (!id) {
+            this.subjectFilter = null;
+            return;
+        }
+        const code = this.subjectFilter?.id === id ? this.subjectFilter.code : '';
+        this.subjectFilter = { id, code, loading: true, error: '' };
+        try {
+            const { cases = [], meta } = await listCases({ subject: id, limit: SUBJECT_FILTER_LIMIT });
+            if (this.subjectFilterId !== id) return;
+            const known = new Set(this.cases.map((row) => String(row.id)));
+            const missing = cases.filter((row) => !known.has(String(row.id)));
+            if (missing.length) this.cases = [...this.cases, ...missing];
+            // A subject merged into another leads to that one (the server says which).
+            const currentId = String(meta?.subject ?? id);
+            const currentCode = cases[0]?.subject?.code || code;
+            const mergedFrom = currentId !== id && code !== currentCode ? code : '';
+            const total = Math.max(Number(meta?.total) || 0, cases.length);
+            this.subjectFilter = { id: currentId, code: currentCode, loading: false, error: '', mergedFrom, total, shown: cases.length };
+            if (currentId !== id) {
+                this.subjectFilterId = currentId;
+                history.replaceState({}, '', this._buildCaseUrl('', currentId));
+            }
+        } catch (err) {
+            if (this.subjectFilterId !== id) return;
+            this.subjectFilter = { id, code, loading: false, error: this.userFacingError(err, t('subjects.filterFailed')) };
+        }
+    }
+
+    /** The cases in the list (all of them, or the filter subject's). */
+    listedCases() {
+        const id = this.subjectFilterId;
+        return id ? this.cases.filter((row) => String(row.subject?.id ?? '') === id) : this.cases;
+    }
+
+    handleCaseListGroupedChange(event) {
+        this.caseListGrouped = event.detail?.grouped === true;
+        writeCaseListGrouped(this.caseListGrouped);
     }
 
     /**
@@ -718,6 +877,11 @@ export class CasesPage extends LitElement {
     canEditCaseContent(caseRow) {
         const role = this.myCaseRole(caseRow);
         return role === 'admin' || role === 'collaborator';
+    }
+
+    /** The case open in the viewer can be saved to (read-only members can look, not save). */
+    canSaveToOpenCase() {
+        return this.canEditCaseContent(this.cases.find((c) => String(c.id) === String(this.selectedCaseId)));
     }
 
     /** A loaded attachment of a case, by id. */
@@ -1082,10 +1246,15 @@ export class CasesPage extends LitElement {
     }
 
     // New Case form
-    openNewCaseForm() {
+    /** `subject` ({ id, code, caseCount }): the new case starts linked to it (a subject page). */
+    openNewCaseForm({ subject = null } = {}) {
         this.showNewCaseForm = true;
         this.newCaseTitle = '';
         this.newCaseDescription = '';
+        this.newCaseInitialChoice = subject ? { kind: 'existing', subject } : NO_SUBJECT;
+        this.newCaseSubject = subject
+            ? { choice: this.newCaseInitialChoice, ready: false }
+            : { choice: NO_SUBJECT, ready: true };
         this.newCaseError = '';
         // Focus the title input after render
         this.updateComplete.then(() => {
@@ -1111,19 +1280,26 @@ export class CasesPage extends LitElement {
             return;
         }
 
+        const { choice, ready } = this.newCaseSubject || {};
+        if (!ready) return; // an existing subject's cases are still loading, to check it's the same person
+
         this.creatingCase = true;
         this.newCaseError = '';
         try {
             const data = await createCase({
                 title,
                 description: this.newCaseDescription.trim() || undefined,
-                status: 'active'
+                status: 'active',
+                newSubject: choice?.kind === 'new' || undefined,
+                subjectId: choice?.kind === 'existing' ? choice.subject.id : undefined,
             });
             const created = data.case;
-            // Prepend to list and open immediately
+            if (data.subjectFailed) this.showToast(t('subjects.newCaseSubjectFailed'));
+            // Prepend to list and open immediately (back to the subject page if it was made there, for it)
             this.cases = [created, ...this.cases];
+            const subjectId = String(created.subject?.id ?? '') === this.subjectFilterId ? this.subjectFilterId : '';
             this.handleCancelNewCase();
-            this.openCase(created.id);
+            this.openCase(created.id, { subjectId });
         } catch (err) {
             this.newCaseError = this.userFacingError(err, "Couldn't create the case. Please try again.");
         } finally {
@@ -1140,6 +1316,14 @@ export class CasesPage extends LitElement {
             ? updated.collaborators
             : (Array.isArray(caseRow.collaborators) ? caseRow.collaborators : []);
         return next;
+    }
+
+    /** <case-subject> saved a change: show it on the case, and say what happened. */
+    handleSubjectChanged({ caseId, subject, previous }) {
+        this.cases = this.cases.map((row) => (String(row.id) === String(caseId) ? { ...row, subject } : row));
+        this.showToast(subject
+            ? t('subjects.linked', { code: subject.code })
+            : t('subjects.removed', { code: previous?.code ?? '' }));
     }
 
     async handleArchiveCase(caseRow) {
@@ -1247,7 +1431,8 @@ export class CasesPage extends LitElement {
 
     // Attachment delete
     canRemoveAttachment(caseRow, attachment) {
-        return this.isMyAttachment(attachment) || this.myCaseRole(caseRow) === 'admin';
+        return this.myCaseRole(caseRow) === 'admin'
+            || (this.isMyAttachment(attachment) && this.canEditCaseContent(caseRow));
     }
 
     /** A file row's Download / Remove, picked from its phone ⋯ menu. */
@@ -1291,7 +1476,7 @@ export class CasesPage extends LitElement {
 
     async handleDeleteAttachment(caseRow, attachment) {
         if (!attachment?.id || this.deletingAttachmentId) return;
-        if (!this.isMyAttachment(attachment) && this.myCaseRole(caseRow) !== 'admin') return;
+        if (!this.canRemoveAttachment(caseRow, attachment)) return;
         if (!confirm(t('cases.confirmDeleteAttachment', { name: attachment.name || attachment.filenameDownload }))) return;
 
         this.deletingAttachmentId = attachment.id;
@@ -1539,11 +1724,12 @@ export class CasesPage extends LitElement {
     }
 
     filterCases(cases = [], query = this.caseSearchQuery) {
-        return filterByText(cases, query, (row) => [this.caseTitle(row), row?.description]);
+        return filterByText(cases, query, (row) => [this.caseTitle(row), row?.description, row?.subject?.code]);
     }
 
     sortCases(cases = [], order = this.caseSortOrder) {
-        return sortRows(cases, order, { titleOf: (row) => this.caseTitle(row), timeOf: (row) => this.caseLastModifiedAt(row) });
+        const byTime = (o) => sortRows(cases, o, { titleOf: (row) => this.caseTitle(row), timeOf: (row) => this.caseLastModifiedAt(row) });
+        return order === SORT_BY_SUBJECT.value ? sortBySubject(byTime('newest')) : byTime(order);
     }
 
     closeListFilterMenus() {
@@ -1568,7 +1754,7 @@ export class CasesPage extends LitElement {
 
     handleCaseSortChange(event) {
         const order = String(event.detail?.order || '');
-        if (!LIST_SORT_OPTIONS.some((opt) => opt.value === order)) return;
+        if (!CASE_SORT_OPTIONS.some((opt) => opt.value === order)) return;
         this.caseSortOrder = order;
     }
 
@@ -1591,6 +1777,9 @@ export class CasesPage extends LitElement {
 
     clearViewerUiState() {
         this.showIframe = false;
+        // A failed save's error and retry belong to the viewer it came from. A save still in
+        // flight is kept so its result reaches the case list (a failure then shows as a toast).
+        if (this._backgroundSave?.error) this._backgroundSave = null;
         this.iframeUrl = 'about:blank';
         this.viewerLoading = false;
         this.viewerLoadingDetail = '';
@@ -1607,8 +1796,10 @@ export class CasesPage extends LitElement {
         this.hasUnsavedChanges = false;
         this.isSavingScene = false;
         this.saveIndicatorMessage = '';
-        if (this._mcsSaveResolver) { this._mcsSaveResolver(null); this._mcsSaveResolver = null; }
-        this._mcsSaveDefaultName = '';
+        // A save question still open was about the viewer that just closed.
+        if (this._sceneCopyResolver) this.finishSceneCopy(null);
+        if (this._saveAsNewResolver) this.finishSaveAsNew(false);
+        this._sceneCopyName = '';
     }
 
     /** Open a file in Full Slicer, with the chosen workflow's startup configuration ({}: none). */
@@ -1667,6 +1858,7 @@ export class CasesPage extends LitElement {
                 fileName: this.currentFileName,
                 vncPath: data.vncPath || data.slicerGuiUrl || '',
                 sessionToken: this._viewerSessionToken,
+                vncPassword: data.vncPassword || '',
                 seatId: this._viewerSeatId,
                 simplified: this.viewerSimplified,
                 embed: true,
@@ -2023,61 +2215,78 @@ export class CasesPage extends LitElement {
         try {
             const iframe = this.renderRoot?.querySelector('.viewer-iframe');
             if (iframe?.contentWindow) {
-                iframe.contentWindow.prompt = () => this.currentFileName || 'scene.mrb';
+                iframe.contentWindow.prompt = () => this._sceneFileName();
             }
         } catch (_) {}
 
         slicer.saveHandler = async (path) => {
+            // Read only: no saving to the case, and no copies either (as for downloads).
+            if (!this.canSaveToOpenCase()) {
+                this.showSaveIndicator(t('files.readOnlyCase'));
+                return;
+            }
+            // SlicerWeb hands over every file it writes, not only scenes. A screenshot, a log or an
+            // exported model must not replace the case's file: those are downloaded, as SlicerWeb
+            // does by default. Its Save scene writes the name the prompt above answers with.
+            if (path !== `/data/save/${this._sceneFileName()}`) {
+                slicer.saveFileToDisk(path);
+                return;
+            }
             if (!this.selectedCaseId || this.isSavingScene) return;
             if (!blank && !this.currentAttachmentId) return;
             const caseId = this.selectedCaseId;
+            const attachmentId = this.currentAttachmentId;
+            const openId = this._viewerOpenId;
+            const target = await this._askSceneSaveTarget({ mode: 'overwrite' });
+            if (!target || this.isSavingScene) return; // cancelled, or another save started meanwhile
             this.isSavingScene = true;
             try {
                 const [file] = await slicer.readFiles([path]);
-                if (blank && !this.currentAttachmentId) {
-                    // Prompt for a filename on the first save from blank mode since we don't
-                    // know what file (if any) the user loaded into the viewer themselves.
-                    const defaultName = this.currentFileName
-                        ? this.currentFileName.replace(/\.[^.]+$/, '')
-                        : '';
-                    const name = await this.promptSaveAsNewName(defaultName);
-                    if (!name) return; // user cancelled
-                    this._runBackgroundSave(file, {
-                        caseId,
-                        attachmentId: null,
-                        saveMode: 'saveAsNew',
-                        name,
-                        onNewAttachment: (attachment) => {
-                            if (!this.currentAttachmentId) {
-                                this.currentAttachmentId = attachment.id;
-                                this.currentFileName = attachment.filenameDownload || attachment.name || name;
-                            }
-                        }
-                    });
-                } else if (this._isMcsFileName(this.currentFileName)) {
-                    const mrbName = this.currentFileName.replace(/\.mcs$/i, '.mrb');
-                    const choice = await this.promptMcsSave(mrbName);
-                    if (!choice) return; // user cancelled
-                    const attachmentId = this.currentAttachmentId;
-                    this._runBackgroundSave(file, {
-                        caseId,
-                        attachmentId,
-                        saveMode: choice === 'overwrite' ? 'overwrite' : 'saveAsNew',
-                        name: mrbName,
-                        onNewAttachment: (attachment) => {
-                            this.currentAttachmentId = attachment.id;
-                            this.currentFileName = attachment.filenameDownload || attachment.name || mrbName;
-                        },
-                    });
-                } else {
-                    this._runBackgroundSave(file, { caseId, attachmentId: this.currentAttachmentId, saveMode: 'overwrite', name: this.currentFileName || undefined });
-                }
+                this._startSceneSave(file, { caseId, attachmentId, openId, mode: 'overwrite', target });
             } catch (err) {
                 this.errorMessage = this.userFacingError(err, t('errors.saveSceneFailed'));
             } finally {
                 this.isSavingScene = false;
             }
         };
+    }
+
+    /**
+     * What a SlicerWeb scene save needs answered before it starts: a blank viewer's scene needs a
+     * name (`name`, if Save as new already asked for one). What's written is always an .mrb, so a
+     * scene made from any other file (a scan, an .mcs) is saved beside it or replaces it, but
+     * never under its name. Null if cancelled; `adopt`: the viewer carries on with the new file.
+     */
+    async _askSceneSaveTarget({ mode, name }) {
+        if (this.viewerKind === VIEWER_KINDS.SLICERWEB && !this.currentAttachmentId) {
+            const saveName = name || await this.promptSaveAsNewName((this.currentFileName || '').replace(/\.[^.]+$/, ''));
+            return saveName ? { saveMode: 'saveAsNew', name: saveName, adopt: true } : null;
+        }
+        if (mode !== 'overwrite') return { saveMode: mode, name, adopt: false };
+        const sceneName = this._sceneFileName();
+        const caseRow = this.cases.find((c) => String(c.id) === String(this.selectedCaseId));
+        if (!this.canRemoveAttachment(caseRow, this._attachment(this.selectedCaseId, this.currentAttachmentId))) {
+            // Someone else's file, which only they or an admin may replace: save a copy instead.
+            const copyName = await this.promptSaveAsNewName(sceneName.replace(/\.mrb$/i, ''));
+            return copyName ? { saveMode: 'saveAsNew', name: copyName, adopt: true } : null;
+        }
+        if (sceneName === this.currentFileName) return { saveMode: mode, name: sceneName, adopt: true };
+        const saveMode = await this.promptSceneCopy(sceneName);
+        return saveMode ? { saveMode, name: sceneName, adopt: true } : null;
+    }
+
+    /** The open file's name as a scene: itself if it's an .mrb, else with .mrb for its extension. */
+    _sceneFileName() {
+        const name = this.currentFileName || 'scene.mrb';
+        return /\.mrb$/i.test(name) ? name : `${name.replace(/(\.nii\.gz|\.seg\.nrrd|\.[^.]+)$/i, '')}.mrb`;
+    }
+
+    /** Upload a written scene in the background, as `_askSceneSaveTarget` decided. */
+    _startSceneSave(file, { caseId, attachmentId, openId, target }) {
+        this._runBackgroundSave(file, {
+            caseId, attachmentId: attachmentId || null, saveMode: target.saveMode, name: target.name,
+            adoptOpenId: target.adopt ? openId : null,
+        });
     }
 
     async _writeSlicerWebScene() {
@@ -2096,63 +2305,94 @@ export class CasesPage extends LitElement {
         return file;
     }
 
-    _runBackgroundSave(file, { caseId, attachmentId, saveMode, name, onNewAttachment, _attempt = 1 } = {}) {
-        const prev = this._backgroundSave;
-        if (prev?.abortCtrl && saveMode === 'overwrite' && prev.saveMode === 'overwrite' && prev.attachmentId === attachmentId) {
-            prev.abortCtrl.abort();
-        }
+    /**
+     * Save a written scene. An overwrite uploads a new attachment and deletes the old one, so the
+     * file's id changes: the viewer that asked (`adoptOpenId`) moves on to the new id if it's still
+     * open on that file, and a later overwrite of the same old id replaces what this one made.
+     */
+    _runBackgroundSave(file, { caseId, attachmentId, saveMode, name, adoptOpenId = null, _attempt = 1 } = {}) {
+        const earlier = saveMode === 'overwrite' ? this._overwrites.get(attachmentId) : null;
+        earlier?.abortCtrl.abort();
         const abortCtrl = new AbortController();
-        this._backgroundSave = { file, caseId, attachmentId, saveMode, name, onNewAttachment, error: null, abortCtrl };
+        this._backgroundSave = { file, caseId, attachmentId, saveMode, name, adoptOpenId, error: null, abortCtrl };
         this.hasUnsavedChanges = false;
-        const openWith = this._attachment(caseId, attachmentId)?.openWith || undefined;
-        savePayloadSlicerWebScene(caseId, attachmentId, file, { saveMode, name, openWith, signal: abortCtrl.signal })
+        // A later save (another file, or Save as new) may start before this one ends: only the
+        // latest one owns the error and retry state.
+        const isLatest = () => this._backgroundSave?.abortCtrl === abortCtrl;
+        let replacedId = attachmentId;
+        const settled = Promise.resolve(earlier?.settled)
+            .then((savedId) => {
+                abortCtrl.signal.throwIfAborted();
+                replacedId = savedId || attachmentId;
+                const openWith = this._attachment(caseId, replacedId)?.openWith || undefined;
+                return savePayloadSlicerWebScene(caseId, replacedId, file, { saveMode, name, openWith, signal: abortCtrl.signal });
+            })
             .then((result) => {
-                if (abortCtrl.signal.aborted) return;
-                this._backgroundSave = null;
+                // Too late to abort: the file was replaced all the same, so note its new id.
+                if (isLatest()) this._backgroundSave = null;
                 if (result?.attachment) {
                     const normalized = this.normalizePayloadAttachment(result.attachment);
                     this.cases = this.cases.map((c) => {
                         if (c.id !== caseId) return c;
                         if (!Array.isArray(c.attachments)) return c;
-                        const attachments = saveMode === 'saveAsNew'
-                            ? [...c.attachments, normalized]
-                            : c.attachments.map((a) => a.id === attachmentId ? normalized : a);
+                        const attachments = result.replaced
+                            ? c.attachments.map((a) => a.id === replacedId ? normalized : a)
+                            : [...c.attachments, normalized];
                         return { ...c, attachments };
                     });
-                    if (typeof onNewAttachment === 'function') {
-                        onNewAttachment(normalized);
+                    if (adoptOpenId === this._viewerOpenId
+                        && [attachmentId, replacedId].includes(this.currentAttachmentId || null)) {
+                        this.currentAttachmentId = normalized.id;
+                        this.currentFileName = normalized.filenameDownload || normalized.name || name;
                     }
                 }
-                const msg = saveMode === 'saveAsNew' ? t('files.savedAsNew') : t('files.saved');
+                if (saveMode === 'overwrite' && !result.replaced && String(this.selectedCaseId) === String(caseId)) {
+                    this.errorMessage = t('files.oldVersionKept', { name }); // on the case page, once the viewer closes
+                }
+                if (abortCtrl.signal.aborted) return result?.attachment?.id;
+                const msg = saveMode === 'saveAsNew' ? t('files.savedAsNew')
+                    : result.replaced ? t('files.saved') : t('files.savedOldKept');
                 if (this.showIframe) {
                     this.showSaveIndicator(msg);
                 } else {
                     this.showToast(msg);
                 }
-            })
-            .catch((err) => {
-                if (err?.name === 'AbortError') return;
-                if (_attempt < 2) {
-                    setTimeout(() => {
-                        if (this._backgroundSave && !this._backgroundSave.error) {
-                            this._runBackgroundSave(file, { caseId, attachmentId, saveMode, name, onNewAttachment, _attempt: _attempt + 1 });
-                        }
-                    }, 2000);
+                return result?.attachment?.id;
+            });
+        if (saveMode === 'overwrite') {
+            this._overwrites.set(attachmentId, { abortCtrl, settled: settled.catch(() => replacedId) });
+        }
+        settled.catch(async (err) => {
+            if (err?.name === 'AbortError') return;
+            if (_attempt < 2 && isLatest()) {
+                await new Promise((resolve) => { setTimeout(resolve, 2000); });
+                if (abortCtrl.signal.aborted) return; // a newer save of the same file replaced it
+                if (isLatest()) {
+                    this._runBackgroundSave(file, { caseId, attachmentId, saveMode, name, adoptOpenId, _attempt: _attempt + 1 });
                     return;
                 }
-                const error = this.userFacingError(err, t('errors.saveSceneFailed'));
-                this._backgroundSave = { ...this._backgroundSave, error };
-                // Make the failure hard to miss: the scene counts as unsaved again (Save is
-                // enabled) and, if the viewer was closed meanwhile, a toast says so.
-                this.hasUnsavedChanges = true;
-                if (!this.showIframe) this.showToast(error);
-            });
+            }
+            // Not retried once a later save has started (it would take over that one's state),
+            // but always reported.
+            const error = this.userFacingError(err, t('errors.saveSceneFailed'));
+            // Make the failure hard to miss: the scene counts as unsaved again (Save is
+            // enabled) and, if the viewer was closed meanwhile or a later save owns the error
+            // line, a toast says so.
+            this.hasUnsavedChanges = true;
+            const latest = isLatest();
+            if (latest) {
+                // With the viewer closed, the toast below is the whole report: nothing
+                // lingers for the next viewer's header.
+                this._backgroundSave = this.showIframe ? { ...this._backgroundSave, error } : null;
+            }
+            if (!this.showIframe || !latest) this.showToast(error);
+        });
     }
 
     _retryBackgroundSave() {
         if (!this._backgroundSave) return;
-        const { file, caseId, attachmentId, saveMode, name } = this._backgroundSave;
-        this._runBackgroundSave(file, { caseId, attachmentId, saveMode, name, _attempt: 1 });
+        const { file, caseId, attachmentId, saveMode, name, adoptOpenId } = this._backgroundSave;
+        this._runBackgroundSave(file, { caseId, attachmentId, saveMode, name, adoptOpenId });
     }
 
     async saveCurrentScene(mode = 'overwrite', name) {
@@ -2165,52 +2405,22 @@ export class CasesPage extends LitElement {
             this.errorMessage = t('errors.saveSceneFailed');
             return false;
         }
+        if (mode === 'overwrite' && this.currentAttachmentId && !this.hasUnsavedChanges && this._lastSavedAttachmentId === this.currentAttachmentId) {
+            this.showSaveIndicator(t('files.saved'));
+            return true;
+        }
+
+        const caseId = this.selectedCaseId;
+        const attachmentId = this.currentAttachmentId;
+        const openId = this._viewerOpenId;
+        // Ask first, so the scene is written only once answered.
+        const target = await this._askSceneSaveTarget({ mode, name });
+        if (!target || this.isSavingScene) return false; // cancelled, or another save started meanwhile
 
         this.isSavingScene = true;
         try {
-            if (mode === 'overwrite' && this.currentAttachmentId && !this.hasUnsavedChanges && this._lastSavedAttachmentId === this.currentAttachmentId) {
-                this.isSavingScene = false;
-                this.showSaveIndicator(t('files.saved'));
-                return true;
-            }
-            const caseId = this.selectedCaseId;
-            const attachmentId = this.currentAttachmentId;
             const file = await this._writeSlicerWebScene();
-            if (isBlankSlicerWeb) {
-                const defaultName = (this.currentFileName || name || '')
-                    .replace(/\.[^.]+$/, '');
-                const saveName = await this.promptSaveAsNewName(defaultName);
-                if (!saveName) { this.isSavingScene = false; return false; }
-                this._runBackgroundSave(file, {
-                    caseId,
-                    attachmentId: null,
-                    saveMode: 'saveAsNew',
-                    name: saveName,
-                    onNewAttachment: (attachment) => {
-                        if (!this.currentAttachmentId) {
-                            this.currentAttachmentId = attachment.id;
-                            this.currentFileName = attachment.filenameDownload || attachment.name || saveName;
-                        }
-                    }
-                });
-            } else if (mode === 'overwrite' && this._isMcsFileName(this.currentFileName)) {
-                const mrbName = this.currentFileName.replace(/\.mcs$/i, '.mrb');
-                const choice = await this.promptMcsSave(mrbName);
-                if (!choice) { return false; }
-                this._runBackgroundSave(file, {
-                    caseId,
-                    attachmentId,
-                    saveMode: choice === 'overwrite' ? 'overwrite' : 'saveAsNew',
-                    name: mrbName,
-                    onNewAttachment: (attachment) => {
-                        this.currentAttachmentId = attachment.id;
-                        this.currentFileName = attachment.filenameDownload || attachment.name || mrbName;
-                    },
-                });
-            } else {
-                const saveName = mode === 'overwrite' ? (this.currentFileName || name) : name;
-                this._runBackgroundSave(file, { caseId, attachmentId, saveMode: mode, name: saveName });
-            }
+            this._startSceneSave(file, { caseId, attachmentId, openId, target });
             return true;
         } catch (err) {
             this.errorMessage = this.userFacingError(err, t('errors.saveSceneFailed'));
@@ -2245,30 +2455,26 @@ export class CasesPage extends LitElement {
 
     finishSaveAsNew(confirmed) {
         let name = confirmed ? (this._saveAsNewName || '').trim() : null;
-        if (name && !name.includes('.')) name = `${name}.mrb`;
+        if (name && !/\.mrb$/i.test(name)) name = `${name}.mrb`; // always a scene, whatever was typed
         this.renderRoot?.querySelector('#save-as-new-dialog')?.closeDialog();
         const resolver = this._saveAsNewResolver;
         this._saveAsNewResolver = null;
         if (resolver) resolver(name);
     }
 
-    _isMcsFileName(fileName) {
-        return typeof fileName === 'string' && fileName.toLowerCase().endsWith('.mcs');
-    }
-
-    promptMcsSave(mrbName) {
-        this._mcsSaveDefaultName = mrbName;
-        this._mcsSaveResolver = null;
-        this.renderRoot?.querySelector('#save-mcs-dialog')?.openDialog();
+    /** Keep the original beside the scene ('saveAsNew'), or replace it ('overwrite')? Null if cancelled. */
+    promptSceneCopy(sceneName) {
+        this._sceneCopyName = sceneName;
+        this.renderRoot?.querySelector('#scene-copy-dialog')?.openDialog();
         return new Promise((resolve) => {
-            this._mcsSaveResolver = resolve;
+            this._sceneCopyResolver = resolve;
         });
     }
 
-    finishMcsSave(choice) {
-        this.renderRoot?.querySelector('#save-mcs-dialog')?.closeDialog();
-        const resolver = this._mcsSaveResolver;
-        this._mcsSaveResolver = null;
+    finishSceneCopy(choice) {
+        this.renderRoot?.querySelector('#scene-copy-dialog')?.closeDialog();
+        const resolver = this._sceneCopyResolver;
+        this._sceneCopyResolver = null;
         if (resolver) resolver(choice ?? null);
     }
 
@@ -2361,8 +2567,93 @@ export class CasesPage extends LitElement {
         markViewerActivity();
     }
 
+    /** The New Case form, in `slot` (the case list's content, or the subject page's form). */
+    renderNewCaseForm(slot) {
+        return html`
+            <form slot=${slot} class="form-panel" @submit=${(e) => this.handleNewCaseSubmit(e)} novalidate>
+                <h3>${t('cases.newCase')}</h3>
+
+                <div class="form-group">
+                    <label class="form-label" for="new-case-title">${t('cases.createTitle')}</label>
+                    <input
+                        id="new-case-title"
+                        class="form-input"
+                        type="text"
+                        placeholder=${t('cases.titlePlaceholder')}
+                        .value=${this.newCaseTitle}
+                        @input=${(e) => { this.newCaseTitle = e.target.value; }}
+                        ?disabled=${this.creatingCase}
+                        autocomplete="off"
+                        required
+                    />
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="new-case-desc">${t('cases.description')}</label>
+                    <textarea
+                        id="new-case-desc"
+                        class="form-textarea"
+                        placeholder=${t('cases.descriptionPlaceholder')}
+                        .value=${this.newCaseDescription}
+                        @input=${(e) => { this.newCaseDescription = e.target.value; }}
+                        ?disabled=${this.creatingCase}
+                    ></textarea>
+                </div>
+
+                <div class="form-group">
+                    <subject-picker
+                        .noneLabel=${t('subjects.noneNewCase')}
+                        .initialChoice=${this.newCaseInitialChoice}
+                        ?disabled=${this.creatingCase}
+                        @choice-change=${(e) => { this.newCaseSubject = e.detail; }}
+                    ></subject-picker>
+                </div>
+
+                ${this.newCaseError ? html`
+                    <div class="form-error-msg">${this.newCaseError}</div>
+                ` : ''}
+
+                <div class="form-actions is-sticky">
+                    <button
+                        class="primary-button"
+                        type="submit"
+                        ?disabled=${this.creatingCase || this.newCaseSubject?.ready === false}
+                    >
+                        ${this.creatingCase ? t('cases.creating') : t('cases.create')}
+                    </button>
+                </div>
+            </form>
+        `;
+    }
+
+    /** The bar over a list filtered to one subject: its code, a reminder, and Show all cases. */
+    renderSubjectFilterBar() {
+        const filter = this.subjectFilter || { code: '', loading: true, error: '' };
+        return html`
+            <div slot="content" class="subject-filter">
+                <span id="subject-filter-label" tabindex="-1">${t('subjects.filterShowing')}
+                    ${filter.code ? html`<badge-pill>${filter.code}</badge-pill>` : ''}</span>
+                <button class="quiet-button" type="button" @click=${() => this.clearSubjectFilter()}>${t('subjects.filterClear')}</button>
+                ${filter.mergedFrom ? html`<p class="subject-filter-note">${t('subjects.filterMergedFrom', { code: filter.mergedFrom })}</p>` : ''}
+                ${filter.total > filter.shown ? html`<p class="subject-filter-note">${t('subjects.filterCapped', { n: filter.shown, total: filter.total })}</p>` : ''}
+                <p class="subject-filter-note">${t('subjects.filterNote')}</p>
+            </div>
+            ${filter.error ? html`<page-content-message slot="content" variant="error" .message=${filter.error}></page-content-message>` : ''}
+        `;
+    }
+
+    /** "New case" while the list is filtered to a subject starts the case with it. */
+    newCaseSubjectFromFilter(listed) {
+        const filter = this.subjectFilter;
+        return this.subjectFilterId && filter?.code ? { id: filter.id, code: filter.code, caseCount: Math.max(filter.total || 0, listed.length) } : null;
+    }
+
     renderLanding() {
-        const filteredCases = this.sortCases(this.filterCases(this.cases));
+        const listed = this.listedCases();
+        const filteredCases = this.sortCases(this.filterCases(listed));
+        const filterLoading = !!this.subjectFilterId && this.subjectFilter?.loading !== false;
+        // By subject and grouping are offered once any case has a subject, and not within one subject.
+        const subjectChoices = !this.subjectFilterId && this.cases.some((row) => row.subject?.code);
         return html`
             <page-layout-template
                 ?inert=${this.showIframe}
@@ -2375,32 +2666,37 @@ export class CasesPage extends LitElement {
                 @menu-selection-change=${this.handleMenuSelectionChange}
             >
                 <div slot="content" class="page-header-row">
-                    <h1 class="page-heading">${t('cases.title')}</h1>
+                    <h1 class="page-heading" tabindex="-1">${t('cases.title')}</h1>
                     <div class="page-header-actions">
                         ${this.cases.length > 0 && !this.showNewCaseForm ? html`
                             <list-filter-tools
                                 .searchQuery=${this.caseSearchQuery}
                                 .sortOrder=${this.caseSortOrder}
-                                .sortOptions=${LIST_SORT_OPTIONS}
+                                .sortOptions=${subjectChoices ? CASE_SORT_OPTIONS : LIST_SORT_OPTIONS}
                                 searchLabel=${t('cases.searchAria')}
                                 sortLabel=${t('cases.sortAria')}
                                 searchPlaceholder=${t('cases.filterPlaceholder')}
+                                .groupLabel=${subjectChoices ? t('subjects.groupBy') : ''}
+                                .grouped=${this.caseListGrouped}
                                 @search-change=${(e) => this.handleCaseSearchChange(e)}
                                 @sort-change=${(e) => this.handleCaseSortChange(e)}
+                                @group-change=${(e) => this.handleCaseListGroupedChange(e)}
                             ></list-filter-tools>
                         ` : ''}
                         <button
                             class=${this.showNewCaseForm ? 'primary-button is-cancel' : 'primary-button'}
                             type="button"
                             ?disabled=${this.loading || this.creatingCase}
-                            @click=${() => this.showNewCaseForm ? this.handleCancelNewCase() : this.openNewCaseForm()}
+                            @click=${() => this.showNewCaseForm ? this.handleCancelNewCase() : this.openNewCaseForm({ subject: this.newCaseSubjectFromFilter(listed) })}
                         >
                             ${this.showNewCaseForm ? t('common.cancel') : t('cases.newCase')}
                         </button>
                     </div>
                 </div>
 
-                ${this.loading ? html`
+                ${this.subjectFilterId ? this.renderSubjectFilterBar() : ''}
+
+                ${this.loading || filterLoading ? html`
                     <div slot="content" class="status-note">${t('cases.loading')}</div>
                 ` : ''}
 
@@ -2412,106 +2708,86 @@ export class CasesPage extends LitElement {
                     ></page-content-message>
                 ` : ''}
 
-                ${this.showNewCaseForm ? html`
-                    <form slot="content" class="form-panel" @submit=${(e) => this.handleNewCaseSubmit(e)} novalidate>
-                        <h3>${t('cases.newCase')}</h3>
+                ${this.showNewCaseForm ? this.renderNewCaseForm('content') : ''}
 
-                        <div class="form-group">
-                            <label class="form-label" for="new-case-title">${t('cases.createTitle')}</label>
-                            <input
-                                id="new-case-title"
-                                class="form-input"
-                                type="text"
-                                placeholder=${t('cases.titlePlaceholder')}
-                                .value=${this.newCaseTitle}
-                                @input=${(e) => { this.newCaseTitle = e.target.value; }}
-                                ?disabled=${this.creatingCase}
-                                autocomplete="off"
-                                required
-                            />
-                        </div>
-
-                        <div class="form-group">
-                            <label class="form-label" for="new-case-desc">${t('cases.description')}</label>
-                            <textarea
-                                id="new-case-desc"
-                                class="form-textarea"
-                                placeholder=${t('cases.descriptionPlaceholder')}
-                                .value=${this.newCaseDescription}
-                                @input=${(e) => { this.newCaseDescription = e.target.value; }}
-                                ?disabled=${this.creatingCase}
-                            ></textarea>
-                        </div>
-
-                        ${this.newCaseError ? html`
-                            <div class="form-error-msg">${this.newCaseError}</div>
-                        ` : ''}
-
-                        <div class="form-actions is-sticky">
-                            <button
-                                class="primary-button"
-                                type="submit"
-                                ?disabled=${this.creatingCase}
-                            >
-                                ${this.creatingCase ? t('cases.creating') : t('cases.create')}
-                            </button>
-                        </div>
-                    </form>
-                ` : ''}
-
-                ${!this.loading && !this.errorMessage && this.cases.length === 0 && !this.showNewCaseForm ? html`
+                ${!this.loading && !filterLoading && !this.errorMessage && !this.subjectFilter?.error && listed.length === 0 && !this.showNewCaseForm ? html`
                     <page-content-message
                         slot="content"
                         variant="empty"
-                        message=${t('cases.empty')}
+                        message=${this.subjectFilterId ? t('subjects.filterEmpty') : t('cases.empty')}
                     ></page-content-message>
                 ` : ''}
 
-                ${!this.loading && this.cases.length > 0 && filteredCases.length === 0 && !this.showNewCaseForm ? html`
+                ${!this.loading && listed.length > 0 && filteredCases.length === 0 && !this.showNewCaseForm ? html`
                     <p slot="content" class="empty-filter">No cases match “${this.caseSearchQuery.trim()}”.</p>
                 ` : ''}
 
-                ${!this.loading && filteredCases.length > 0 ? html`
-                    <div slot="content" class="card-grid">
-                        ${filteredCases.map((row) => {
-                            const isArchived = row.status === 'archived';
-                            const modifiedLabel = this.caseLastModifiedLabel(row);
-                            const newCommentCount = this.countNewCaseComments(row);
-                            return html`
-                                <button
-                                    class=${isArchived ? 'card is-archived' : 'card'}
-                                    type="button"
-                                    @click=${() => this.openCase(row.id)}
-                                >
-                                    <div class="card-title-row">
-                                        <span class="card-title">${row.title || t('cases.untitled')}</span>
-                                        ${newCommentCount > 0 ? html`
-                                            <span
-                                                class="card-badge"
-                                                title=${newCommentCount === 1
-                                                    ? t('cases.oneNewComment')
-                                                    : t('cases.nNewComments', { n: newCommentCount })}
-                                            >${newCommentCount === 1 ? t('cases.badgeNew') : t('cases.badgeNNew', { n: newCommentCount })}</span>
-                                        ` : ''}
-                                    </div>
-                                    ${row.description ? html`
-                                        <p class="card-desc">${row.description}</p>
-                                    ` : ''}
-                                    ${modifiedLabel ? html`
-                                        <div class="card-meta-row">
-                                            <span class="card-meta-item">${modifiedLabel}</span>
-                                        </div>
-                                    ` : ''}
-                                    ${isArchived ? html`
-                                        <span class="status-chip">${t('cases.archived')}</span>
-                                    ` : ''}
-                                </button>
-                            `;
-                        })}
-                    </div>
-                ` : ''}
+                ${!this.loading && filteredCases.length > 0 ? this.renderCaseCards(filteredCases) : ''}
 
             </page-layout-template>
+        `;
+    }
+
+    /**
+     * The case list's cards: one grid, or a grid per subject (Group by subject, when any case has
+     * one). Filtered to one subject, neither groups nor codes: they'd all be the same.
+     */
+    renderCaseCards(rows) {
+        if (this.subjectFilterId) return html`<div slot="content" class="card-grid">${rows.map((row) => this.renderCaseCard(row))}</div>`;
+        const grouped = this.caseListGrouped && rows.some((row) => row.subject?.code);
+        if (!grouped) {
+            return html`<div slot="content" class="card-grid">${rows.map((row) => this.renderCaseCard(row, { showSubject: true }))}</div>`;
+        }
+        return groupCasesBySubject(rows).map(({ subject, cases }) => html`
+            <section slot="content" class="subject-group" aria-label=${subject ? subject.code : t('subjects.none')}>
+                <h2 class="subject-group-heading">
+                    ${subject ? html`
+                        <button class="subject-group-link" type="button" aria-label=${t('subjects.showCasesAria', { code: subject.code })}
+                            @click=${() => this.filterBySubject(subject)}>${subject.code}</button>
+                    ` : html`<span>${t('subjects.none')}</span>`}
+                    <span class="subject-group-count">${cases.length === 1 ? t('subjects.oneCase') : t('subjects.nCases', { n: cases.length })}</span>
+                </h2>
+                <div class="card-grid">${cases.map((row) => this.renderCaseCard(row))}</div>
+            </section>
+        `);
+    }
+
+    /** A case's card in the list; `showSubject`: its subject code too (the ungrouped list). */
+    renderCaseCard(row, { showSubject = false } = {}) {
+        const isArchived = row.status === 'archived';
+        const modifiedLabel = this.caseLastModifiedLabel(row);
+        const newCommentCount = this.countNewCaseComments(row);
+        const subjectCode = showSubject ? row.subject?.code : '';
+        return html`
+            <button
+                class=${isArchived ? 'card is-archived' : 'card'}
+                type="button"
+                @click=${() => this.openCase(row.id, { subjectId: this.subjectFilterId })}
+            >
+                <div class="card-title-row">
+                    <span class="card-title">${row.title || t('cases.untitled')}</span>
+                    ${newCommentCount > 0 ? html`
+                        <span
+                            class="card-badge"
+                            title=${newCommentCount === 1
+                                ? t('cases.oneNewComment')
+                                : t('cases.nNewComments', { n: newCommentCount })}
+                        >${newCommentCount === 1 ? t('cases.badgeNew') : t('cases.badgeNNew', { n: newCommentCount })}</span>
+                    ` : ''}
+                </div>
+                ${row.description ? html`
+                    <p class="card-desc">${row.description}</p>
+                ` : ''}
+                ${modifiedLabel || subjectCode ? html`
+                    <div class="card-meta-row">
+                        ${subjectCode ? html`<span class="card-meta-item">${t('subjects.label')} ${subjectCode}</span>` : ''}
+                        ${modifiedLabel ? html`<span class="card-meta-item">${modifiedLabel}</span>` : ''}
+                    </div>
+                ` : ''}
+                ${isArchived ? html`
+                    <span class="status-chip">${t('cases.archived')}</span>
+                ` : ''}
+            </button>
         `;
     }
 
@@ -2616,6 +2892,13 @@ export class CasesPage extends LitElement {
                             ${caseRow.description ? html`
                                 <p class="detail-desc">${caseRow.description}</p>
                             ` : ''}
+                            <case-subject
+                                .caseId=${String(caseRow.id)}
+                                .subject=${caseRow.subject?.code ? caseRow.subject : null}
+                                .canChange=${caseRow.canChangeSubject === true}
+                                @subject-changed=${(e) => this.handleSubjectChanged(e.detail)}
+                                @subject-open=${(e) => this.filterBySubject(e.detail.subject)}
+                            ></case-subject>
                         </div>
                     `}
 
@@ -2869,7 +3152,7 @@ export class CasesPage extends LitElement {
                                 ${t('files.retrySave')}
                             </button>
                         ` : ''}
-                        ${isSlicerWeb ? html`
+                        ${isSlicerWeb && this.canSaveToOpenCase() ? html`
                             <button
                                 class="secondary-button"
                                 type="button"
@@ -2919,23 +3202,23 @@ export class CasesPage extends LitElement {
                 </div>
             </div>
             <app-dialog
-                id="save-mcs-dialog"
-                .title=${t('files.saveMcsTitle')}
+                id="scene-copy-dialog"
+                .title=${t('files.sceneCopyTitle')}
                 .lightDismiss=${false}
             >
-                <p style="margin:0 0 0.75rem">${t('files.saveMcsBody')}</p>
-                <p style="margin:0 0 0.25rem"><strong>${this._mcsSaveDefaultName}</strong></p>
+                <p style="margin:0 0 0.75rem">${t('files.sceneCopyBody', { name: this.currentFileName })}</p>
+                <p style="margin:0 0 0.25rem"><strong>${this._sceneCopyName}</strong></p>
                 <button slot="actions" class="secondary-button" type="button"
-                    @click=${() => this.finishMcsSave(null)}>
+                    @click=${() => this.finishSceneCopy(null)}>
                     ${t('common.cancel')}
                 </button>
                 <button slot="actions" class="secondary-button" type="button"
-                    @click=${() => this.finishMcsSave('saveAsNew')}>
-                    ${t('files.saveMcsPreserve')}
+                    @click=${() => this.finishSceneCopy('overwrite')}>
+                    ${t('files.sceneCopyReplace')}
                 </button>
                 <button slot="actions" class="primary-button" type="button"
-                    @click=${() => this.finishMcsSave('overwrite')}>
-                    ${t('files.saveMcsReplace')}
+                    @click=${() => this.finishSceneCopy('saveAsNew')}>
+                    ${t('files.sceneCopyKeep')}
                 </button>
             </app-dialog>
             <app-dialog

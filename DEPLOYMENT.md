@@ -106,7 +106,7 @@ Keycloak's first start in production mode takes a minute or two.
 **4. Check:**
 
 - `https://your-site.example` shows the SlicerHub sign-in page, and you can sign in as the admin.
-- "Forgot your password?" sends an email whose link goes to your site, not to `localhost`.
+- Emails from Keycloak (for example the one that verifies a new account) link to your site, not to `localhost`.
 - You can create a case, upload a file, and open it in Slicer Web and in Full Slicer.
 
 The Keycloak admin console isn't reachable through the public site. To use it, open an SSH tunnel to the server:
@@ -119,11 +119,11 @@ Then browse to http://localhost:8082/admin.
 
 ## Setting up email
 
-A server needs a working email (SMTP) service. Without one, real emails are not sent. Nobody can verify their email, reset a password or finish an invite. For testing locally, nothing is needed: email goes to Mailpit at http://localhost:8025. 
+A server needs a working email (SMTP) service. Without one, real emails are not sent. Nobody can verify their email or finish an invite. For testing locally, nothing is needed: email goes to Mailpit at http://localhost:8025. 
 
 Email is sent by:
 
-- **Keycloak:** email verification, "Forgot your password?", account setup links for invited people, and the migration's `--send-setup-emails`.
+- **Keycloak:** email verification, account setup links for invited people, and the migration's `--send-setup-emails`.
 - **The backend:** emails to admins and reviewers, for example when someone requests access.
 
 Both use the same `SMTP_*` settings in `.env`. Locally, nothing is needed: email goes to Mailpit at http://localhost:8025.
@@ -151,6 +151,8 @@ SMTP_FROM=SlicerHub <noreply@your-site.example>
 SMTP_ENABLED=true
 ```
 
+The backend checks the mail server's certificate, and won't log in without encryption. A mail relay with a certificate from your institution's own CA needs that CA added first ([certs/README.md](certs/README.md)).
+
 For example, Resend uses `SMTP_HOST=smtp.resend.com`, `SMTP_USER=resend`, and an API key as `SMTP_PASS`.
 
 **5. Apply it.** Bootstrap does this for you on a fresh install. If you set up or change email later, copy the settings into Keycloak and restart the backend:
@@ -162,8 +164,7 @@ docker compose up -d --force-recreate backend
 
 **6. Test it:**
 
-- use "Forgot your password?" on the sign-in page with your own account;
-- or, in the Keycloak admin console, go to **Realm settings → Email** for the `slicer-web` realm and select **Test connection**.
+- in the Keycloak admin console, go to **Realm settings → Email** for the `slicer-web` realm and select **Test connection**.
 
 If nothing arrives, check `docker compose logs keycloak` and `docker compose logs backend` for SMTP errors, and check your spam folder.
 
@@ -195,11 +196,14 @@ Running sessions keep the old image until they're stopped.
 
 ### Rolling back an update
 
-Before updating, note the version you're on (`git rev-parse HEAD`) and back up the Payload database:
+Before updating, note the version you're on (`git rev-parse HEAD`) and back up the Payload and Keycloak databases:
 
 ```bash
 docker compose exec -T payload-db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > payload-backup.sql
+docker compose exec -T keycloak-db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > keycloak-backup.sql
 ```
+
+Both files hold personal data: keep them private, and delete them once the update has proved good. A newer Keycloak upgrades its database the first time it starts, and an older one can't use it afterwards, so going back to an older Keycloak means restoring `keycloak-backup.sql` into an empty database.
 
 To go back, check out the old version and follow its own update steps. A version can only be undone cleanly if nothing it added to the database is left for the older one to trip over: Payload's schema sync stops (and the backend exits) when it finds tables it doesn't know. So remove what the newer version added first.
 

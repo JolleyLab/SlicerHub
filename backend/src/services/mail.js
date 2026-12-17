@@ -23,10 +23,11 @@ function getTransporter() {
     const opts = {
         host: mail.host,
         port: mail.port,
-        secure: mail.secure,
-        tls: mail.secure ? undefined : { rejectUnauthorized: false }
+        secure: mail.secure
     };
     if (mail.user) {
+        // Never send the login unencrypted. Mailpit has no login or TLS, so it isn't affected.
+        opts.requireTLS = true;
         opts.auth = { user: mail.user, pass: mail.pass || '' };
     }
     transporter = nodemailer.createTransport(opts);

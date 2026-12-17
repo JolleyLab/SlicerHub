@@ -50,6 +50,14 @@ describe('buildSlicerGuiLoaderUrl', () => {
         assert.equal(url.searchParams.get('embed'), '1');
         for (const gone of ['projectId', 'shareToken', 'sessionScope']) assert.equal(url.searchParams.has(gone), false);
     });
+
+    it("puts the seat's VNC password in the fragment, never the query", () => {
+        const url = new URL(buildSlicerGuiLoaderUrl({
+            fileId: 'f1', vncPassword: 'pw/+=x', embed: true, baseHref: `${BASE}/cases`,
+        }));
+        assert.equal(new URLSearchParams(url.hash.slice(1)).get('vncPassword'), 'pw/+=x');
+        assert.equal(url.search.includes('pw'), false);
+    });
 });
 
 describe('viewers', () => {

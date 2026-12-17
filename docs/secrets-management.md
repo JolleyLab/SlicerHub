@@ -1,7 +1,7 @@
 # Secrets Management
 
 **Status:** Active
-**Last updated:** November 2026
+**Last updated:** December 2026
 
 ## Where secrets live
 
@@ -54,7 +54,35 @@ Revisit when any of these become true:
 - several servers need the same secrets;
 - an audit trail of who read or changed a secret is required.
 
-At that point, use the cloud platform's own store (below). For self-hosted, an open-source option such as OpenBao (MPL-2.0) or Infisical with Valkey instead of Redis would also work.
+At that point, choose a store that fits the deployment:
+
+| Deployment | Store |
+|---|---|
+| One server | `.env`, on an encrypted disk |
+| Hospital or university with its own secrets manager | Theirs: their security team already approves and runs it |
+| Azure or AWS | The platform's own store ([below](#moving-to-azure-or-aws)) |
+| Several self-hosted servers, no existing manager | [OpenBao](#self-hosting-openbao) |
+
+## Self-hosting: OpenBao
+
+**Status:** an option, not built or tested with SlicerHub.
+
+[OpenBao](https://openbao.org/) is an open-source fork of HashiCorp Vault. It's the preferred choice if a deployment has to run its own secrets manager:
+
+- **Licence:** MPL-2.0. Vault itself has been under the Business Source License, which isn't open source, since 2023.
+- **Less to run than Infisical:** one service with built-in (Raft) storage, so no separate database or Redis.
+- **Portable:** runs on a hospital's own servers or in any cloud.
+- **Covers the gaps in `.env`:** access rules per service, and an audit log once an audit device is turned on.
+
+It also has costs:
+
+- **Unsealing:** it starts locked after every restart. Someone enters the unseal keys, or it's set up to [unseal automatically](https://openbao.org/docs/concepts/seal/), which needs a key kept somewhere else, ideally off that server.
+- **Upkeep:** it needs its own backups, upgrades and TLS certificates. If it's down, services may not be able to start.
+- **Little gain on one server:** the credential that opens it sits on the same machine as the app, as it did with Infisical.
+
+**How it would connect:** the app keeps reading environment variables. [OpenBao Agent](https://openbao.org/docs/agent-and-proxy/agent/) runs on each server, signs in to OpenBao and [writes the secrets to a file](https://openbao.org/docs/agent-and-proxy/agent/template/) that Compose reads in place of `.env`. The app's code doesn't change, but the setup does: `bootstrap.mjs` and `setup-keycloak.mjs` write secrets to `.env` today, and would need to write them to OpenBao. Services still have to be recreated to pick up a changed secret.
+
+Before adopting it, check that the site's security team accepts it, including whether they need a vendor support contract.
 
 ## Moving to Azure or AWS
 
@@ -63,4 +91,4 @@ The app only reads environment variables, so the platform injects them instead o
 - **Azure:** put each secret in Azure Key Vault and give each Container App a managed identity. Reference the secrets in the app definition (`secretRef` → `keyVaultUrl`).
 - **AWS:** put each secret in Secrets Manager and reference it in the ECS task definition (`valueFrom` with the secret's ARN). The task's IAM role grants read access.
 
-No application code changes.
+No application code changes. The setup scripts do need one: they write generated secrets to `.env`, not to the platform's store.

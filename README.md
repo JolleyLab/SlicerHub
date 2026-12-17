@@ -26,7 +26,7 @@ cd tests && npm test
 
 ## Frontend
 
-The frontend in `dev/` is Lit web components, served unbundled by es-dev-server (`npm run serve`) in the `frontend` container behind nginx. To check its dependencies' licenses, run `npm run licenses:check` in `dev/`. When you add a dependency, add it to the `node_modules` check in the `frontend` command in `docker-compose.yml`, so existing volumes reinstall.
+The frontend in `dev/` is Lit web components, served unbundled by nginx in the `frontend` container (`dev/nginx.conf`), behind the main nginx. Source edits show when you refresh the page. To check its dependencies' licenses, run `npm run licenses:check` in `dev/`. When you add a dependency, also add it to the import map in `dev/index.html`, then run `docker compose up -d --build frontend`. Import maps need Chrome or Edge 89, Firefox 108 or Safari 16.4, or newer.
 
 ## Translations
 

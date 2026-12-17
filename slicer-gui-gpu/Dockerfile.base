@@ -144,6 +144,10 @@ RUN printf '#!/bin/bash\nxsetroot -solid grey\nsleep infinity\n' > /home/slicer/
     chmod +x /home/slicer/.vnc/xstartup
 
 COPY --chmod=755 start.sh /usr/local/bin/start.sh
+# The backend refuses images below the contract it needs (sessionManager.js SEAT_CONTRACT).
+# 2: SLICER_GUI_MANAGED_SEAT (per-seat VNC password via the URL fragment, VNC on loopback).
+# Bump both together when start.sh or novnc/slicer-vnc.html change what the backend relies on.
+LABEL slicer-gui.seat-contract="2"
 COPY --chmod=755 fix-screen-geometry.sh /usr/local/bin/fix-screen-geometry.sh
 COPY --chmod=755 apply-slicer-window-size.sh /usr/local/bin/apply-slicer-window-size.sh
 COPY --chmod=755 launch-slicer.default.sh /usr/local/bin/launch-slicer.sh

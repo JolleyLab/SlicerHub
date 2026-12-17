@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit-element';
 import { initializeTheme } from './theme.js';
 import { t } from '../i18n/index.js';
-import { canStartProcedureMode } from '../services/sessionState.js';
+import { canStartProcedureMode, getSessionState } from '../services/sessionState.js';
 
 export class UserMenu extends LitElement {
     static get styles() {
@@ -169,6 +169,8 @@ export class UserMenu extends LitElement {
             isOrgAdmin:  { type: Boolean },
             /** Offer "Start procedure mode" (enabled on this server and not already on). */
             canStartProcedureMode: { type: Boolean },
+            /** Offer "Subjects" (the subject admin page; site admins). */
+            canManageSubjects: { type: Boolean },
             _imgError:   { type: Boolean, state: true },
         };
     }
@@ -181,7 +183,11 @@ export class UserMenu extends LitElement {
         this.avatarUrl = '';
         this.open = false;
         this.canStartProcedureMode = canStartProcedureMode();
-        this._onSessionState = () => { this.canStartProcedureMode = canStartProcedureMode(); };
+        this.canManageSubjects = false;
+        this._onSessionState = () => {
+            this.canStartProcedureMode = canStartProcedureMode();
+            this.canManageSubjects = getSessionState().canManageSubjects === true;
+        };
         this.isOrgAdmin = false;
         this._imgError = false;
         this._onDocPointer = (e) => {
@@ -252,6 +258,14 @@ export class UserMenu extends LitElement {
         this.closeMenu();
     }
 
+    requestSubjectsAdmin() {
+        this.dispatchEvent(new CustomEvent('subjects-admin-request', {
+            bubbles: true,
+            composed: true
+        }));
+        this.closeMenu();
+    }
+
     requestPendingRegistrations() {
         this.dispatchEvent(new CustomEvent('pending-registrations-request', {
             bubbles: true,
@@ -276,6 +290,9 @@ export class UserMenu extends LitElement {
                     <button class="menu-item" @click=${this.requestSettings}>${t('nav.settings')}</button>
                     ${this.isOrgAdmin ? html`
                     <button class="menu-item" @click=${this.requestPendingRegistrations}>${t('nav.pendingRegistrations')}</button>
+                    ` : ''}
+                    ${this.canManageSubjects ? html`
+                    <button class="menu-item" @click=${this.requestSubjectsAdmin}>${t('nav.subjectsAdmin')}</button>
                     ` : ''}
                     ${this.canStartProcedureMode ? html`
                     <button class="menu-item" @click=${this.requestProcedureMode}>${t('nav.procedureMode')}</button>

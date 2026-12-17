@@ -2,10 +2,12 @@ import path from 'path';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { getPayloadClient, requirePayload } from '../payload/index.js';
-import { ValidationError, NotFoundError, ForbiddenError } from '../utils/errors.js';
+import { ValidationError, NotFoundError, ForbiddenError, InternalError } from '../utils/errors.js';
 import storage from '../storage/index.js';
 import { attachmentOpenFlags } from '../utils/attachmentFlags.js';
-import { assertCaseAccess, buildCaseRoleMap, getCaseRoleForSub, isSiteAdmin } from '../utils/caseAccess.js';
+import { assertCaseAccess, getCaseRoleForSub, visibleCases } from '../utils/caseAccess.js';
+import { canChangeSubject, currentSubjectId, subjectForNewCase, subjectForCreatedCase } from '../services/subjects.js';
+import { isDocId } from '../utils/validation.js';
 import { removeAllGroupAccessForCase } from '../services/caseGroupAccess.js';
 import { getKeycloakUser } from '../services/keycloakAdmin.js';
 import { displayNameWithoutEmail, isPlatformAdmin } from '../services/personPrivacy.js';
@@ -25,7 +27,7 @@ import { normalizeViewerReleaseMode } from '../sessions/config.js';
 import { SESSION_KINDS } from '../sessions/kinds.js';
 import { msg } from '../i18n/index.js';
 import { sanitizeStartupConfig, SIMPLIFIED_VIEWER_MODULE } from '../services/workflows.js';
-import { enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat } from '../slicerGui/caseAccessGuard.js';
+import { enforceCaseAccessOnAllSeats, enforceCaseAccessOnHeartbeat, noteFileReplaced } from '../slicerGui/caseAccessGuard.js';
 
 const MENTION_RE = /(?:^|[^/\w])@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 
@@ -67,6 +69,22 @@ function parseOptionalSeatId(raw) {
     return n;
 }
 
+
+/**
+ * Delete an attachment's stored file, then its record. If the file can't be deleted the record
+ * stays, so it's still listed and can be deleted again, rather than left on disk unseen.
+ * @returns {Promise<boolean>} whether it's gone
+ */
+async function removeAttachment(payload, att) {
+    try {
+        await storage.delete(att.storage_key);
+    } catch (err) {
+        console.error(`[cases] couldn't delete the stored file of attachment ${att.id}:`, err?.code || err?.message);
+        return false;
+    }
+    await payload.delete({ collection: 'attachments', id: att.id });
+    return true;
+}
 
 export default function casesRoutes(app) {
     const auth = [authenticateToken, requirePayload];
@@ -147,45 +165,27 @@ export default function casesRoutes(app) {
         const limit = Math.min(Number(req.query.limit) || 50, 200);
         const page  = Math.max(Number(req.query.page)  || 1,  1);
 
-        // Build Keycloak case role map once — efficient single Admin API call
-        const keycloakSub = req.user.keycloakSub;
-        const siteAdmin = isSiteAdmin(req.user); // sees every case, as admin
-        const roleMap = siteAdmin ? {} : await buildCaseRoleMap(req);
-        const collaboratorCaseIds = Object.keys(roleMap).map(Number);
-
-        let where;
-        if (siteAdmin) {
-            where = {};
-        } else if (!keycloakSub) {
-            where = { id: { equals: -1 } }; // no Keycloak identity → no owned cases visible
-        } else if (collaboratorCaseIds.length > 0) {
-            where = {
-                or: [
-                    { owner_id: { equals: keycloakSub } },
-                    { id: { in: collaboratorCaseIds } },
-                ],
-            };
-        } else {
-            where = { owner_id: { equals: keycloakSub } };
-        }
-
+        const { where, roleOf } = await visibleCases(req);
+        // ?subject=<id>: only that subject's cases (of those the requester can see); a merged
+        // subject's id gives the one it was merged into. meta.subject says which, only to someone
+        // with cases of that one: they may hold the old code, and can find it by it anyway
+        // (GET /api/subjects?q=). Others learn nothing about merges from an empty result.
+        if (req.query.subject != null && !isDocId(req.query.subject)) throw NotFoundError.fromKey('subject.not_found');
+        const subjectId = req.query.subject != null ? await currentSubjectId(req.query.subject) : null;
+        const bySubject = subjectId != null ? { subject: { equals: subjectId } } : null;
         const result = await payload.find({
             collection: 'cases',
-            where,
+            where: bySubject ? { and: [where, bySubject].filter((w) => Object.keys(w).length) } : where,
             limit,
             page,
             sort: '-createdAt',
         });
 
-        // Annotate each case with the current user's effective role
-        const cases = result.docs.map(doc => ({
-            ...doc,
-            myRole: siteAdmin
-                ? 'admin'
-                : doc.owner_id === keycloakSub
-                    ? 'admin'
-                    : (roleMap[String(doc.id)] ?? null),
-        }));
+        // Annotate each case with the current user's effective role, and what it lets them do
+        const cases = result.docs.map((doc) => {
+            const myRole = roleOf(doc);
+            return { ...doc, myRole, canChangeSubject: canChangeSubject(myRole) };
+        });
 
         res.set('Cache-Control', 'no-store');
         res.json({
@@ -195,6 +195,7 @@ export default function casesRoutes(app) {
                 page:       result.page,
                 totalPages: result.totalPages,
                 source:     'payload:case',
+                ...(subjectId != null && result.totalDocs ? { subject: subjectId } : {}),
             },
         });
     }));
@@ -221,15 +222,17 @@ export default function casesRoutes(app) {
         const payload = getPayloadClient();
         const doc = await payload.findByID({ collection: 'cases', id: req.params.id });
         if (!doc) throw new NotFoundError('Case not found');
-        await assertCaseAccess(doc, req, 'read_only');
+        const myRole = await assertCaseAccess(doc, req, 'read_only');
 
+        // Annotated like the list, so a case outside the list's first page can be opened (subject page).
         res.set('Cache-Control', 'no-store');
-        res.json({ case: doc });
+        res.json({ case: { ...doc, myRole, canChangeSubject: canChangeSubject(myRole) } });
     }));
 
     /**
      * Create a case owned by the logged-in user.
-     * Body: { title: string, description?: string, status?: 'active'|'archived' }
+     * Body: { title: string, description?: string, status?: 'active'|'archived',
+     *         subjectId?: an existing subject the creator can see, or newSubject?: true }
      */
     app.post('/api/cases', ...auth, asyncHandler(async (req, res) => {
         const title = String(req.body?.title || '').trim();
@@ -238,6 +241,7 @@ export default function casesRoutes(app) {
         const payload = getPayloadClient();
         const ownerSub = req.user.keycloakSub;
         if (!ownerSub) throw new ForbiddenError('A Keycloak identity is required to create cases');
+        const subjectChoice = await subjectForNewCase(req, req.body);
 
         const newCase = await payload.create({
             collection: 'cases',
@@ -246,12 +250,28 @@ export default function casesRoutes(app) {
                 description: String(req.body?.description || '').trim() || undefined,
                 status:      req.body?.status || 'active',
                 owner_id:    ownerSub,
+                subject:     subjectChoice?.id ?? null, // a new one is made below, once the case exists
                 // New cases start with no workflows; only cases from before workflows get SlicerHeart.
                 workflows_seeded: true,
             },
         });
 
-        res.status(201).json({ case: newCase });
+        // The case is saved: if its new subject then fails, say so rather than fail the request,
+        // or a retry would make a second case. The subject can be added from the case page.
+        let subject = null;
+        let subjectFailed = false;
+        try {
+            subject = await subjectForCreatedCase(newCase, subjectChoice, ownerSub);
+        } catch (err) {
+            console.warn('[cases] New case saved without its subject:', err.message);
+            subjectFailed = true;
+        }
+
+        // As GET /api/cases has them: the creator owns it, so is its admin.
+        res.status(201).json({
+            case: { ...newCase, subject, myRole: 'admin', canChangeSubject: canChangeSubject('admin') },
+            ...(subjectFailed ? { subjectFailed: true } : {}),
+        });
     }));
 
     /**
@@ -279,7 +299,7 @@ export default function casesRoutes(app) {
 
     /**
      * Delete a case. Owner or admin only.
-     * Also deletes all attachments and their stored files.
+     * Also deletes all attachments and their stored files; the case stays if any file can't be deleted.
      */
     app.delete('/api/cases/:id', ...auth, asyncHandler(async (req, res) => {
         const payload  = getPayloadClient();
@@ -287,15 +307,17 @@ export default function casesRoutes(app) {
         if (!existing) throw new NotFoundError('Case not found');
         await assertCaseAccess(existing, req, 'admin');
 
-        // Remove attachment files from storage before deleting records
         const attachments = await payload.find({
             collection: 'attachments',
             where: { case: { equals: req.params.id } },
-            limit: 1000,
+            depth: 0,
+            pagination: false,
         });
+        let allRemoved = true;
         for (const att of attachments.docs) {
-            await storage.delete(att.storage_key).catch(() => {});
+            if (!await removeAttachment(payload, att)) allRemoved = false;
         }
+        if (!allRemoved) throw InternalError.fromKey('file.case_delete_failed');
 
         // These `case` columns are NOT NULL with ON DELETE SET NULL, so leftover rows block the delete.
         const caseWhere = { case: { equals: Number(req.params.id) } };
@@ -351,35 +373,50 @@ export default function casesRoutes(app) {
             throw new NotFoundError('Attachment not found');
         }
 
+        // Case files may hold identifying details: browsers keep no copy in their cache, so
+        // nothing is left behind on a shared computer after sign-out.
+        res.setHeader('Cache-Control', 'no-store');
         const presigned = await storage.getPresignedReadUrl(att.storage_key, 300);
         if (presigned) {
             return res.redirect(302, presigned);
         }
 
-        const stream = await storage.openReadStream(att.storage_key);
+        const stream = await storage.openReadStream(att.storage_key).catch((err) => {
+            throw err?.code === 'ENOENT' ? NotFoundError.fromKey('file.missing_on_server') : err;
+        });
         res.setHeader('Content-Type',        att.mime_type || 'application/octet-stream');
         res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(att.original_filename)}"`);
         if (att.size_bytes) res.setHeader('Content-Length', att.size_bytes);
+        stream.on('error', () => res.destroy()); // cut short, so the browser sees a failed download
+        res.on('close', () => stream.destroy()); // cancelled: let go of the file
         stream.pipe(res);
     }));
 
     /**
-     * Delete an attachment. Owner or admin only.
+     * Delete an attachment. Its uploader (while they can still edit the case) or a case admin.
+     * ?replacedBy=<attachment id>: a save replaced it with that file of the same case, so Full Slicer
+     * seats that have it open carry on (caseAccessGuard.js).
      */
     app.delete('/api/cases/:id/attachments/:attachmentId', ...auth, asyncHandler(async (req, res) => {
         const payload = getPayloadClient();
 
         const caseDoc = await payload.findByID({ collection: 'cases', id: req.params.id });
         if (!caseDoc) throw new NotFoundError('Case not found');
-        await assertCaseAccess(caseDoc, req, 'admin');
+        const role = await assertCaseAccess(caseDoc, req, 'collaborator');
 
         const att = await payload.findByID({ collection: 'attachments', id: req.params.attachmentId });
         if (!att || String(att.case?.id ?? att.case) !== String(req.params.id)) {
             throw new NotFoundError('Attachment not found');
         }
 
-        await storage.delete(att.storage_key).catch(() => {});
-        await payload.delete({ collection: 'attachments', id: req.params.attachmentId });
+        if (role !== 'admin' && (!req.user.keycloakSub || att.uploaded_by !== req.user.keycloakSub)) throw new ForbiddenError();
+
+        if (isDocId(req.query?.replacedBy)) {
+            const newer = await payload.findByID({ collection: 'attachments', id: req.query.replacedBy, depth: 0, disableErrors: true });
+            if (newer && String(newer.case?.id ?? newer.case) === String(req.params.id)) noteFileReplaced(att.id, newer.id);
+        }
+
+        if (!await removeAttachment(payload, att)) throw InternalError.fromKey('file.delete_failed');
         res.status(204).end();
     }));
 
@@ -593,6 +630,8 @@ export default function casesRoutes(app) {
             vncPath: viewerPath,
             sessionId: session.containerName,
             sessionToken: session.sessionToken,
+            // The browser hands this to noVNC in a URL fragment, never a query (kept out of logs).
+            vncPassword: session.vncPassword,
             seatId: session.seatId,
             maxSeats: session.maxSeats,
             userId: launcherUserId,

@@ -1,5 +1,6 @@
 import { attachViewerSessionLifecycle } from './utils/viewerSessionLifecycle.js';
 import { VIEWER_RELEASE_MODES, getViewerSessionEndpoints } from './utils/viewerLaunch.js';
+import { t } from './i18n/index.js';
 
 const params = new URLSearchParams(window.location.search);
 const fileName = params.get('fileName') || '';
@@ -9,6 +10,9 @@ const quick = params.get('quick') === '1';
 const sessionToken = params.get('sessionToken') || '';
 const seatId = params.get('seatId') || '';
 const vncPath = params.get('vnc') || '/slicer-gui/slicer-vnc.html?path=slicer-gui/websockify&autoconnect=true&scale=true';
+const vncPassword = new URLSearchParams(window.location.hash.slice(1)).get('vncPassword') || '';
+// Kept in memory only (reconnects reuse it): drop it from the address once read.
+if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search);
 let sawVncConnected = false;
 
 const splash = document.getElementById('splash');
@@ -63,15 +67,20 @@ const minSplashMs = quick ? 150 : 600;
 let sawBusy = false;
 let revealed = false;
 let lifecycle = null;
-let vncWatchTimer = null;
 let reconnecting = false;
 let disconnectNotified = false;
 let accessLost = false; // removed from the case: the server stopped the seat; never reconnect
+// The seat wants a password this page doesn't have (an outdated page, or the seat was replaced
+// by an open elsewhere): reconnecting can't help, only reloading or opening the file again.
+let cantReconnect = false;
+let sessionGone = false; // the last heartbeat found no such session (it timed out, or the seat was replaced)
+
+/** The splash shows how the viewer ended: nothing may cover it but a reconnect. */
+const ended = () => accessLost || cantReconnect || disconnectNotified;
 
 function reveal() {
-    if (revealed) return;
+    if (revealed || ended()) return;
     revealed = true;
-    disconnectNotified = false;
     notifyParent('slicer-viewer-ready');
     viewer.classList.add('visible');
     splash.classList.add('fading');
@@ -111,30 +120,6 @@ function hideViewer() {
     viewer.classList.remove('visible');
 }
 
-function readVncStatusText() {
-    try {
-        // Only the live status node — never body/script text (false positives).
-        return (viewer.contentDocument?.getElementById('status')?.textContent || '').trim();
-    } catch {
-        return '';
-    }
-}
-
-function isVncConnectedStatus(text) {
-    return /^connected\b/i.test(String(text || '').trim());
-}
-
-function isVncDisconnectedStatus(text) {
-    const lower = String(text || '').trim().toLowerCase();
-    if (!lower) return false;
-    return (
-        lower === 'disconnected'
-        || lower.startsWith('disconnected')
-        || lower.includes('connection is closed')
-        || lower.includes('failed to connect')
-    );
-}
-
 async function heartbeatSession(token) {
     const endpoints = sessionEndpoints();
     if (!endpoints) return false;
@@ -147,11 +132,13 @@ async function heartbeatSession(token) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
     });
+    sessionGone = response.status === 404;
     return response.ok;
 }
 
 async function ensureViewerSession() {
-    if (sessionToken && await heartbeatSession(sessionToken)) {
+    // Offline (a tab just waking up): carry on, so a failed connection offers Reconnect.
+    if (sessionToken && await heartbeatSession(sessionToken).catch(() => false)) {
         return true;
     }
     return Boolean(sessionToken);
@@ -243,6 +230,7 @@ function showAccessLost(message) {
     lifecycle?.stopHeartbeat?.();
     revealed = false;
     hideViewer();
+    reconnectBtn?.remove();
     setSplashMessage(
         'No longer available',
         message || 'You no longer have access to this case, so the viewer was closed.',
@@ -251,8 +239,36 @@ function showAccessLost(message) {
     notifyParent('slicer-viewer-access-lost');
 }
 
+/** A message that reconnecting can't fix: say what will (see `cantReconnect`). */
+function showCantReconnect(heading, detail) {
+    cantReconnect = true;
+    revealed = false;
+    hideViewer();
+    reconnectBtn?.remove();
+    setSplashMessage(heading, detail, { error: true });
+}
+
+// The noVNC page (slicer-vnc.html) reports its connection's state.
+window.addEventListener('message', (event) => {
+    if (event.source !== viewer.contentWindow || event.origin !== window.location.origin) return;
+    const { type, reason } = event.data || {};
+    if (type === 'slicer-vnc-credentials-required') {
+        // The app page predates per-seat VNC passwords (open across a deploy).
+        showCantReconnect(t('cases.viewerOutdatedTitle'), t('cases.viewerOutdatedDetail'));
+    } else if (type === 'slicer-vnc-connected') {
+        sawVncConnected = true;
+    } else if (type === 'slicer-vnc-disconnected' && reason === 'auth') {
+        // The password was refused: the seat was replaced since this page got it, which only an
+        // open of the file elsewhere does. That open owns the seat now; this one doesn't fetch the
+        // new password and take it back.
+        showCantReconnect(t('cases.viewerReplacedTitle'), t('cases.viewerReplacedDetail'));
+    } else if (type === 'slicer-vnc-disconnected' && sawVncConnected) {
+        handleVncDisconnected();
+    }
+});
+
 function handleVncDisconnected() {
-    if (accessLost || reconnecting || disconnectNotified) return;
+    if (accessLost || cantReconnect || reconnecting || disconnectNotified) return;
     disconnectNotified = true;
     revealed = false;
     hideViewer();
@@ -265,7 +281,7 @@ function handleVncDisconnected() {
 }
 
 async function reconnectViewer() {
-    if (reconnecting || accessLost) return;
+    if (reconnecting || accessLost || cantReconnect) return;
     reconnecting = true;
     disconnectNotified = false;
     sawVncConnected = false;
@@ -284,50 +300,26 @@ async function reconnectViewer() {
         }
         startLifecycle();
         loadViewer({ forceReload: true });
-        // Wait for a real Connected status before revealing.
-        const deadline = Date.now() + 8000;
+        // Reveal once noVNC says it's connected; if it never does (the seat has stopped, say),
+        // offer Reconnect again rather than show a dead viewer.
+        const deadline = Date.now() + 15000;
         const waitConnected = () => {
-            const status = readVncStatusText();
-            if (isVncConnectedStatus(status)) {
-                sawVncConnected = true;
+            if (ended()) return;
+            if (sawVncConnected) {
                 reveal();
                 notifyParentActivity();
-                return;
+            } else if (Date.now() >= deadline) {
+                // Trying first lets a replaced seat say so (its password is refused).
+                if (sessionGone) showCantReconnect(t('cases.viewerGoneTitle'), t('cases.viewerGoneDetail'));
+                else handleVncDisconnected();
+            } else {
+                setTimeout(waitConnected, 250);
             }
-            if (Date.now() >= deadline) {
-                if (isVncDisconnectedStatus(status)) {
-                    handleVncDisconnected();
-                } else {
-                    // Still connecting — show the viewer anyway.
-                    reveal();
-                }
-                return;
-            }
-            setTimeout(waitConnected, 250);
         };
         setTimeout(waitConnected, 300);
     } finally {
         reconnecting = false;
     }
-}
-
-function installVncDisconnectWatch() {
-    if (vncWatchTimer) {
-        clearInterval(vncWatchTimer);
-    }
-    // Only treat disconnect after we have seen Connected at least once.
-    vncWatchTimer = setInterval(() => {
-        if (!revealed || reconnecting || document.hidden) return;
-        const status = readVncStatusText();
-        if (isVncConnectedStatus(status)) {
-            sawVncConnected = true;
-            polishVncChrome();
-            return;
-        }
-        if (sawVncConnected && isVncDisconnectedStatus(status)) {
-            handleVncDisconnected();
-        }
-    }, 2000);
 }
 
 function installWakeHandlers() {
@@ -338,9 +330,7 @@ function installWakeHandlers() {
             await heartbeatSession(sessionToken).catch(() => false);
         }
         // Avoid interrupting the first connect; only auto-recover after a known session.
-        if (disconnectNotified || (sawVncConnected && isVncDisconnectedStatus(readVncStatusText()))) {
-            await reconnectViewer();
-        }
+        if (disconnectNotified) await reconnectViewer();
     };
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
@@ -380,21 +370,19 @@ function installEmbedActivityBridge() {
 }
 
 function loadViewer({ forceReload = false } = {}) {
-    const next = vncPath;
+    const url = new URL(vncPath, window.location.href);
     if (forceReload) {
         // Cache-bust so Edge does not keep a dead websocket page.
-        const url = new URL(next, window.location.href);
         url.searchParams.set('_ts', String(Date.now()));
-        viewer.src = url.pathname + url.search;
-    } else {
-        viewer.src = next;
     }
+    const fragment = vncPassword ? `#${new URLSearchParams({ password: vncPassword })}` : '';
+    viewer.src = url.pathname + url.search + fragment;
     viewer.addEventListener('load', () => {
         polishVncChrome();
         setTimeout(polishVncChrome, 400);
         setTimeout(polishVncChrome, 1200);
     }, { once: !forceReload });
-    if (quick) {
+    if (quick && !forceReload) {
         viewer.addEventListener('load', () => {
             if (Date.now() - startedAt >= minSplashMs) {
                 reveal();
@@ -427,6 +415,7 @@ async function checkStatus() {
             return;
         }
         const data = await response.json();
+        if (ended()) return;
         if (data.busy) {
             sawBusy = true;
             applyBusySplash(data.message);
@@ -463,12 +452,11 @@ async function init() {
     }
     installEmbedActivityBridge();
     installWakeHandlers();
-    installVncDisconnectWatch();
     startLifecycle();
     loadViewer();
 
     const poll = setInterval(async () => {
-        if (revealed) {
+        if (revealed || ended()) {
             clearInterval(poll);
             return;
         }

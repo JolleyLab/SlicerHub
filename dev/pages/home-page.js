@@ -12,9 +12,9 @@ import {
     approveInvite,
     rejectInvite,
 } from '../services/cases.js';
-import { invalidateNotifications, listMentionNotifications, markNotificationRead } from '../services/notifications.js';
+import { invalidateNotifications, listActivityNotifications, markNotificationRead } from '../services/notifications.js';
 import { notificationStore } from '../services/notificationStore.js';
-import { eventToActivity, mentionToActivity, commentToActivity, attachmentToActivity, roleLabel, requesterText } from '../utils/activityItems.js';
+import { eventToActivity, notificationToActivity, commentToActivity, attachmentToActivity, roleLabel, requesterText } from '../utils/activityItems.js';
 import { listPendingWorkflowRequests, approveCaseWorkflow, declineCaseWorkflowRequest } from '../services/workflows.js';
 import { PANEL_TAB } from '../components/case-workflows-panel.js';
 import { condensedTime, fullTime } from '../utils/condensedTime.js';
@@ -275,9 +275,9 @@ export class HomePage extends LitElement {
 
     async loadRecentActivity() {
         try {
-            const [events, mentions] = await Promise.all([
+            const [events, notifications] = await Promise.all([
                 listRecentActivity(),
-                listMentionNotifications()
+                listActivityNotifications()
             ]);
             this.activity = [
                 ...events.map((e) => {
@@ -285,7 +285,7 @@ export class HomePage extends LitElement {
                     if (e.type === 'attachment_uploaded') return attachmentToActivity(e);
                     return eventToActivity(e);
                 }),
-                ...mentions.map(mentionToActivity)
+                ...notifications.map(notificationToActivity)
             ];
         } catch (err) {
             console.warn('Could not load recent activity:', err.message);
@@ -631,10 +631,11 @@ export class HomePage extends LitElement {
         }
 
         if (!item.invite && item.caseId) {
-            const ariaLabel = item.category === 'mention'
+            const opensCase = item.opensCase === true; // otherwise the case's People dialog (invites)
+            const ariaLabel = opensCase
                 ? t('home.card.openCaseAria', { case: item.caseTitle || t('home.invite.untitledCase') })
                 : t('home.card.openPeopleAria', { case: item.caseTitle || t('home.invite.untitledCase') });
-            const handler = () => item.category === 'mention' ? this.openCase(item) : this.openPeople(item);
+            const handler = () => opensCase ? this.openCase(item) : this.openPeople(item);
             return html`
                 <li>
                     <button type="button" class="card card-clickable cat-${item.category}" aria-label=${ariaLabel} @click=${handler}>

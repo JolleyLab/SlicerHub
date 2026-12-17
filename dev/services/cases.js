@@ -9,12 +9,24 @@ export { friendlyCasesError } from './apiResponse.js';
 
 const parseResponse = (res) => parseApiResponse(res);
 
-export async function listCases({ limit = 50 } = {}) {
-    const res = await fetch(`${API_URL}/api/cases?limit=${limit}`, {
+/** The user's cases, newest first; `subject` (an id): only that subject's. */
+export async function listCases({ limit = 50, subject } = {}) {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (subject) query.set('subject', String(subject));
+    const res = await fetch(`${API_URL}/api/cases?${query}`, {
         credentials: 'include',
         cache: 'no-store',
     });
     return parseResponse(res);
+}
+
+/** One case, annotated like the list (`myRole`, `canChangeSubject`): resolves to the case. */
+export async function getCase(caseId) {
+    const res = await fetch(`${API_URL}/api/cases/${encodeURIComponent(caseId)}`, {
+        credentials: 'include',
+        cache: 'no-store',
+    });
+    return (await parseResponse(res)).case;
 }
 
 /**
@@ -35,12 +47,13 @@ export async function getCaseAccess(caseId) {
     }
 }
 
-export async function createCase({ title, description, status } = {}) {
+/** `subjectId` (an existing subject) or `newSubject: true` to start the case with a subject. */
+export async function createCase({ title, description, status, subjectId, newSubject } = {}) {
     const res = await fetch(`${API_URL}/api/cases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ title, description, status }),
+        body: JSON.stringify({ title, description, status, subjectId, newSubject }),
     });
     return parseResponse(res);
 }
@@ -63,9 +76,28 @@ export async function listAttachments(caseId) {
     return parseResponse(res);
 }
 
-export async function deleteAttachment(caseId, attachmentId) {
+const REMOVE_RETRY_DELAYS_MS = [500, 1500];
+
+/** Remove the file a save replaced, trying again after a network or server error. True once it's gone. */
+async function removeReplaced(caseId, attachmentId, replacedBy) {
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            await deleteAttachment(caseId, attachmentId, { replacedBy });
+            return true;
+        } catch (err) {
+            if (err?.status === 404) return true; // already gone
+            const refused = err?.status >= 400 && err.status < 500;
+            if (refused || attempt >= REMOVE_RETRY_DELAYS_MS.length) return false;
+            await new Promise((resolve) => { setTimeout(resolve, REMOVE_RETRY_DELAYS_MS[attempt]); });
+        }
+    }
+}
+
+/** `replacedBy`: the id of the newer file a save put in its place. */
+export async function deleteAttachment(caseId, attachmentId, { replacedBy } = {}) {
+    const query = replacedBy ? `?replacedBy=${encodeURIComponent(replacedBy)}` : '';
     const res = await fetch(
-        `${API_URL}/api/cases/${encodeURIComponent(caseId)}/attachments/${encodeURIComponent(attachmentId)}`,
+        `${API_URL}/api/cases/${encodeURIComponent(caseId)}/attachments/${encodeURIComponent(attachmentId)}${query}`,
         { method: 'DELETE', credentials: 'include' }
     );
     if (res.status === 204) return { ok: true };
@@ -337,9 +369,8 @@ export async function savePayloadSlicerWebScene(caseId, attachmentId, file, { sa
         throw new Error(t('errors.saveSceneFailed'));
     }
 
-    if (saveMode === 'overwrite' && attachmentId) {
-        await deleteAttachment(caseId, attachmentId).catch(() => {});
-    }
+    const replaced = saveMode === 'overwrite' && Boolean(attachmentId)
+        && await removeReplaced(caseId, attachmentId, newAtt.id);
 
-    return { attachment: newAtt };
+    return { attachment: newAtt, replaced };
 }
