@@ -82,7 +82,7 @@ export default function casesRoutes(app) {
         const userId = String(req.user.id);
         const status = {
             ...readSlicerGuiBusyStatus(userId, seatId),
-            // What closing the viewer could lose (the page asks first).
+            // What closing the viewer could lose (the page asks first), and Save Data chosen in Slicer.
             ...readSceneState(userId, seatId),
             seatWork: listSeatWork(userId, seatId),
         };

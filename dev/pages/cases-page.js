@@ -38,6 +38,7 @@ import { collapsibleStyles, collapsibleTitle } from '../styles/collapsible.js';
 import { resetSlicerWebExtensions } from '../utils/slicerWebStorage.js';
 import { formatBytes } from '../utils/formatBytes.js';
 import { deepActiveElement } from '../utils/focus.js';
+import { isSaveShortcut } from '../utils/saveShortcut.js';
 import {
     VIEWER_KINDS,
     VIEWER_RELEASE_MODES,
@@ -206,7 +207,8 @@ export class CasesPage extends LitElement {
             isSavingScene: { type: Boolean },
             hasUnsavedChanges: { type: Boolean },
             _backgroundSave: { type: Object },
-            saveIndicatorMessage: { type: String },
+            // Over the viewer, where someone working in it is looking: { message, error }, or null.
+            viewerNotice: { attribute: false },
             _saveAsNewName: { type: String },
             _sceneCopyName: { type: String },
             errorDialogTitle: { type: String },
@@ -262,10 +264,7 @@ export class CasesPage extends LitElement {
         this.isSavingScene = false;
         this.hasUnsavedChanges = false;
         this._backgroundSave = null;
-        this.saveIndicatorMessage = '';
         this._saveAsNewName = '';
-        this.saveIndicatorTimeout = null;
-        this.saveIndicatorActivityCleanup = null;
         this._saveAsNewResolver = null;
         this._sceneCopyName = '';
         this._sceneCopyResolver = null;
@@ -435,12 +434,32 @@ export class CasesPage extends LitElement {
             });
         };
         window.addEventListener('pagehide', this._handlePageHide);
+        this._handleSaveShortcut = (event) => {
+            if (!this.showIframe || !isSaveShortcut(event)) return;
+            event.preventDefault(); // not the browser's "save page"
+            this._saveFromShortcut();
+        };
+        window.addEventListener('keydown', this._handleSaveShortcut);
 
         this._viewerMessageHandler = (e) => this._handleViewerMessage(e);
         window.addEventListener('message', this._viewerMessageHandler);
 
         this.loadCases();
         this._startCaseAccessWatch();
+    }
+
+    /**
+     * A message over the viewer (saving, and what Slicer itself did): where someone working in it
+     * is looking, unlike the header or a corner toast. `sticky`: until replaced, e.g. while a save
+     * runs (gone after a few minutes regardless, should nothing replace it).
+     */
+    showViewerNotice(message, { error = false, sticky = false } = {}) {
+        clearTimeout(this._viewerNoticeTimer);
+        this.viewerNotice = message ? { message, error } : null;
+        if (message) {
+            const ms = sticky ? 3 * 60 * 1000 : error ? 8000 : 4000;
+            this._viewerNoticeTimer = setTimeout(() => { this.viewerNotice = null; }, ms);
+        }
     }
 
     showToast(message) {
@@ -454,10 +473,12 @@ export class CasesPage extends LitElement {
 
     disconnectedCallback() {
         if (this._toastTimeout) clearTimeout(this._toastTimeout);
+        clearTimeout(this._viewerNoticeTimer);
         this._stopCaseAccessWatch();
         window.removeEventListener('beforeunload', this._handleBeforeUnload);
         this._handleBeforeUnload = null;
         window.removeEventListener('pagehide', this._handlePageHide);
+        window.removeEventListener('keydown', this._handleSaveShortcut);
         this._handlePageHide = null;
         clearTimeout(this._seatStateTimer);
         window.removeEventListener('message', this._viewerMessageHandler);
@@ -1656,6 +1677,7 @@ export class CasesPage extends LitElement {
             });
         };
         ping();
+        this._readFullSlicerUnsaved(); // also notes where the seat stands, for _answerSlicerSaves
         this._heartbeatInterval = setInterval(() => {
             ping();
             this._readFullSlicerUnsaved(); // kept current for questions that can't wait for it
@@ -1744,14 +1766,41 @@ export class CasesPage extends LitElement {
         return unsaved.sceneChanged || unsaved.seatWork ? unsaved : null;
     }
 
-    /** Asks the seat (and keeps its answer for _fullSlicerMayLoseWork); null if nothing could be lost. */
+    /**
+     * Asks the seat (and keeps its answer for _fullSlicerMayLoseWork, and answers Slicer's own
+     * saves); null if nothing could be lost.
+     */
     async _readFullSlicerUnsaved() {
-        if (!this._fullSlicerWorkAtStake()) return null;
+        if (!this._fullSlicerOpen()) return null;
         const openId = this._viewerOpenId;
         const state = await readSeatUnsavedState({ statusUrl: getViewerSessionEndpoints().statusUrl, seatId: this._viewerSeatId });
         if (openId !== this._viewerOpenId) return null;
         this._seatUnsavedState = state;
-        return this._fullSlicerUnsaved(state);
+        this._answerSlicerSaves(state);
+        return this._fullSlicerWorkAtStake() ? this._fullSlicerUnsaved(state) : null;
+    }
+
+    /**
+     * Slicer's own saves since the last read. Save Data (the seat hands it to the page) saves to
+     * the case, as the Save button does. A file Slicer wrote into its own folder gets a notice: it
+     * isn't kept. The first read after opening only notes where the seat stands.
+     */
+    _answerSlicerSaves({ saveAsks, seatWork }) {
+        const seen = this._slicerSavesSeen;
+        const files = seatWork?.count ?? null;
+        this._slicerSavesSeen = { saveAsks: saveAsks ?? seen?.saveAsks ?? null, files: files ?? seen?.files ?? null };
+        if (!seen) return;
+        if (Number.isInteger(saveAsks) && Number.isInteger(seen.saveAsks) && saveAsks > seen.saveAsks) {
+            if (!this.canSaveToOpenCase()) {
+                this.showViewerNotice(t('files.slicerSaveNotAllowed'));
+            } else if (this._fullSlicerSaveRunning()) {
+                this.showViewerNotice(t('files.saveAlreadyRunning'));
+            } else if (!this._slicerSaveAsked) {
+                this._slicerSaveAsked = this.saveCurrentScene('overwrite').finally(() => { this._slicerSaveAsked = null; });
+            }
+        } else if (Number.isInteger(files) && Number.isInteger(seen.files) && files > seen.files) {
+            this.showViewerNotice(t('files.slicerSavedInSeat'));
+        }
     }
 
     /** For questions that must be answered at once (leaving the page, closing the tab): the last known state. */
@@ -1938,8 +1987,9 @@ export class CasesPage extends LitElement {
         this.openingAttachmentId = '';
         this.hasUnsavedChanges = false;
         this._seatUnsavedState = null;
+        this._slicerSavesSeen = null;
+        this.showViewerNotice(null);
         this.isSavingScene = false;
-        this.saveIndicatorMessage = '';
         // A save question still open was about the viewer that just closed.
         if (this._sceneCopyResolver) this.finishSceneCopy(null);
         if (this._saveAsNewResolver) this.finishSaveAsNew(false);
@@ -2370,7 +2420,7 @@ export class CasesPage extends LitElement {
         slicer.saveHandler = async (path) => {
             // Read only: no saving to the case, and no copies either (as for downloads).
             if (!this.canSaveToOpenCase()) {
-                this.showSaveIndicator(t('files.readOnlyCase'));
+                this.showViewerNotice(t('files.readOnlyCase'));
                 return;
             }
             // SlicerWeb hands over every file it writes, not only scenes. A screenshot, a log or an
@@ -2431,6 +2481,7 @@ export class CasesPage extends LitElement {
 
     /** Save in the background with `save` (one of the two below), as `_askSceneSaveTarget` decided. */
     _startSceneSave(save, { caseId, attachmentId, openId, target }) {
+        if (this.showIframe) this.showViewerNotice(t('files.savingToCase', { name: target.name }), { sticky: true });
         return this._runBackgroundSave(save, {
             caseId, attachmentId: attachmentId || null, saveMode: target.saveMode, name: target.name,
             adoptOpenId: target.adopt ? openId : null, viewer: { kind: this.viewerKind, openId },
@@ -2514,8 +2565,9 @@ export class CasesPage extends LitElement {
                 if (abortCtrl.signal.aborted) return result?.attachment?.id;
                 const msg = saveMode === 'saveAsNew' ? t('files.savedAsNew')
                     : result.replaced ? t('files.saved') : t('files.savedOldKept');
-                if (this.showIframe) {
-                    this.showSaveIndicator(msg);
+                // Over the viewer it was saved from; a toast once that has closed.
+                if (this._showingViewer(viewer)) {
+                    this.showViewerNotice(msg);
                 } else {
                     this.showToast(msg);
                 }
@@ -2547,7 +2599,11 @@ export class CasesPage extends LitElement {
                 // lingers for the next viewer's header.
                 this._backgroundSave = this.showIframe ? { ...this._backgroundSave, error } : null;
             }
-            if (!this.showIframe || !latest) this.showToast(error);
+            if (this._showingViewer(viewer)) {
+                this.showViewerNotice(error, { error: true });
+            } else if (!this.showIframe || !latest) {
+                this.showToast(error);
+            }
         });
         return settled; // for a caller that waits on it (failures are reported here all the same)
     }
@@ -2555,7 +2611,13 @@ export class CasesPage extends LitElement {
     _retryBackgroundSave() {
         if (!this._backgroundSave) return;
         const { save, caseId, attachmentId, saveMode, name, adoptOpenId, viewer } = this._backgroundSave;
+        if (this._showingViewer(viewer)) this.showViewerNotice(t('files.savingToCase', { name }), { sticky: true });
         this._runBackgroundSave(save, { caseId, attachmentId, saveMode, name, adoptOpenId, viewer });
+    }
+
+    /** The viewer a save came from (its `viewer`) is still the one open. */
+    _showingViewer(viewer) {
+        return this.showIframe && viewer?.openId === this._viewerOpenId;
     }
 
     async saveCurrentScene(mode = 'overwrite', name) {
@@ -2612,9 +2674,14 @@ export class CasesPage extends LitElement {
         return this.saveCurrentScene('saveAsNew', name);
     }
 
+    /** A save question is open (name, or keep/replace): a second one would leave the first unanswered. */
+    _saveQuestionOpen() {
+        return Boolean(this._saveAsNewResolver || this._sceneCopyResolver);
+    }
+
     promptSaveAsNewName(defaultName = '') {
+        if (this._saveQuestionOpen()) return Promise.resolve(null); // e.g. Ctrl+S while it's open
         this._saveAsNewName = defaultName;
-        this._saveAsNewResolver = null;
         const dialog = this.renderRoot?.querySelector('#save-as-new-dialog');
         dialog?.openDialog();
         requestAnimationFrame(() => {
@@ -2637,6 +2704,7 @@ export class CasesPage extends LitElement {
 
     /** Keep the original beside the scene ('saveAsNew'), or replace it ('overwrite')? Null if cancelled. */
     promptSceneCopy(sceneName) {
+        if (this._saveQuestionOpen()) return Promise.resolve(null);
         this._sceneCopyName = sceneName;
         this.renderRoot?.querySelector('#scene-copy-dialog')?.openDialog();
         return new Promise((resolve) => {
@@ -2656,40 +2724,36 @@ export class CasesPage extends LitElement {
      * Save is offered, as for SlicerWeb (attachIframeActivityTracking).
      */
     _handleViewerMessage(event) {
-        if (event.origin !== window.location.origin || event.data?.type !== 'slicer-viewer-input') return;
+        const type = event.data?.type;
+        if (event.origin !== window.location.origin || !['slicer-viewer-input', 'slicer-viewer-save'].includes(type)) return;
         if (this.viewerKind !== VIEWER_KINDS.SLICER_GUI || !this.showIframe) return;
         if (event.source !== this.renderRoot?.querySelector('.viewer-iframe')?.contentWindow) return;
+        if (type === 'slicer-viewer-save') {
+            this._saveFromShortcut();
+            return;
+        }
         this.hasUnsavedChanges = true;
         // The seat reports whether its scene changed about once a second.
         clearTimeout(this._seatStateTimer);
         this._seatStateTimer = setTimeout(() => this._readFullSlicerUnsaved(), 1500);
     }
 
-    showSaveIndicator(message) {
-        this.saveIndicatorMessage = message;
-        if (this.saveIndicatorTimeout) {
-            clearTimeout(this.saveIndicatorTimeout);
-            this.saveIndicatorTimeout = null;
+    /**
+     * Ctrl/Cmd+S with a viewer open, wherever the keyboard is (the page, or the viewer's frame
+     * around Slicer's screen): the header's Save. In Slicer's screen the key goes to Slicer,
+     * whose Save Data asks for the same (_answerSlicerSaves).
+     */
+    _saveFromShortcut() {
+        if (this.viewerLoading) return;
+        if (!this.canSaveToOpenCase()) {
+            this.showViewerNotice(t('files.readOnlyCase'));
+            return;
         }
-        const scheduleHide = () => {
-            if (this.saveIndicatorTimeout) clearTimeout(this.saveIndicatorTimeout);
-            this.saveIndicatorTimeout = setTimeout(() => {
-                this.saveIndicatorMessage = '';
-                if (this.saveIndicatorActivityCleanup) {
-                    this.saveIndicatorActivityCleanup();
-                    this.saveIndicatorActivityCleanup = null;
-                }
-            }, 3000);
-        };
-        if (!this.saveIndicatorActivityCleanup) {
-            const onActivity = () => scheduleHide();
-            const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
-            events.forEach((ev) => window.addEventListener(ev, onActivity, true));
-            this.saveIndicatorActivityCleanup = () => {
-                events.forEach((ev) => window.removeEventListener(ev, onActivity, true));
-            };
+        if (this.isSavingScene || this._fullSlicerSaveRunning()) {
+            this.showViewerNotice(t('files.saveAlreadyRunning'));
+            return;
         }
-        scheduleHide();
+        this.saveCurrentScene('overwrite');
     }
 
     attachIframeActivityTracking() {
@@ -3335,9 +3399,6 @@ export class CasesPage extends LitElement {
                 <div class="iframe-header">
                     <div class="iframe-title" id="viewer-title">${viewerTitle}</div>
                     <div class="iframe-header-actions">
-                        ${this.saveIndicatorMessage ? html`
-                            <span class="save-indicator">${this.saveIndicatorMessage}</span>
-                        ` : ''}
                         ${this._backgroundSave?.error ? html`
                             <span class="viewer-error-message" role="alert">${this._backgroundSave.error}</span>
                             <button class="secondary-button" type="button" @click=${() => this._retryBackgroundSave()}>
@@ -3383,6 +3444,11 @@ export class CasesPage extends LitElement {
                             referrerpolicy="origin"
                             @load=${(e) => this.handleViewerIframeLoad(e)}
                         ></iframe>
+                    ` : ''}
+                    ${this.viewerNotice ? html`
+                        <div class="viewer-notice ${this.viewerNotice.error ? 'error' : ''}" role=${this.viewerNotice.error ? 'alert' : 'status'}>
+                            ${this.viewerNotice.message}
+                        </div>
                     ` : ''}
                     ${this.viewerLoading ? html`
                         <div class="loading-overlay">

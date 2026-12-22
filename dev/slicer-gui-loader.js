@@ -1,6 +1,7 @@
 import { attachViewerSessionLifecycle } from './utils/viewerSessionLifecycle.js';
 import { VIEWER_RELEASE_MODES, getViewerSessionEndpoints } from './utils/viewerLaunch.js';
 import { t } from './i18n/index.js';
+import { isSaveShortcut } from './utils/saveShortcut.js';
 
 const params = new URLSearchParams(window.location.search);
 const fileName = params.get('fileName') || '';
@@ -355,10 +356,19 @@ function installEmbedActivityBridge() {
             event.preventDefault();
         }
     };
+    // Ctrl/Cmd+S saves to the case, never the browser's "save page". On Slicer's screen (noVNC's
+    // canvas) the key goes on to Slicer, whose Save Data asks the page to save; anywhere else in
+    // this frame Slicer wouldn't get it, so the page is asked directly.
+    const onKeyDown = (event) => {
+        if (!isSaveShortcut(event)) return;
+        event.preventDefault();
+        if (event.target?.tagName !== 'CANVAS') notifyParent('slicer-viewer-save');
+    };
     const listenTo = (target) => {
         ['pointerdown', 'keydown', 'touchstart'].forEach((eventName) => {
             target.addEventListener(eventName, onInput, { passive: true, capture: true });
         });
+        target.addEventListener('keydown', onKeyDown, { capture: true });
         target.addEventListener('mousemove', onActivity, { passive: true, capture: true });
         target.addEventListener('wheel', onWheel, { passive: false, capture: true });
     };

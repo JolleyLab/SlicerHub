@@ -203,7 +203,9 @@ export function readSlicerReadyFile(userId, seatId = 1) {
 
 /**
  * What the seat reports of its scene (slicer_session.py, report_scene_state). `sceneModified`:
- * changed since it was loaded or saved. Null if unknown, e.g. a seat image from before this.
+ * changed since it was loaded or saved. `saveAsks`: times Slicer's own Save Data was chosen since
+ * the seat started, each one a request for the page's Save. Null if unknown, e.g. a seat image
+ * from before this.
  */
 export function readSceneState(userId, seatId = 1) {
     let state = null;
@@ -214,6 +216,7 @@ export function readSceneState(userId, seatId = 1) {
     }
     return {
         sceneModified: typeof state?.modified === 'boolean' ? state.modified : null,
+        saveAsks: Number.isInteger(state?.saveAsks) && state.saveAsks >= 0 ? state.saveAsks : null,
     };
 }
 

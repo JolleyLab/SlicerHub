@@ -12,7 +12,7 @@ import traceback
 import zipfile
 
 import slicer
-from qt import QTimer
+from qt import QAction, QTimer
 
 REQUEST_FILE = "/home/slicer/data/.open-request.json"
 BUSY_FILE = "/home/slicer/data/.slicer-busy"
@@ -23,7 +23,7 @@ LOAD_RESULT_FILE = "/home/slicer/data/.load-result.json"
 # Requests from the backend (slicerGui/seatRequests.js): .<action>-request.json is answered in
 # .<action>-result.json. A save writes the scene to .save-<requestId>.mrb.
 SEAT_REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
-# Whether the scene changed since it was loaded or saved (backend paths.js readSceneState).
+# Whether the scene changed since it was loaded or saved, and Save Data asks (backend paths.js readSceneState).
 SCENE_STATE_FILE = "/home/slicer/data/.scene-state.json"
 SCENE_STATE_EVERY_S = 1.0
 LOG_FILE = "/home/slicer/data/slicer-session.log"
@@ -52,6 +52,10 @@ _ready_timer = None
 _ready_announced = False
 _last_load_error = ""
 _scene_modified_reported: bool | None = None
+# Times Slicer's own Save Data was chosen (ask_page_to_save), as last written to SCENE_STATE_FILE.
+_save_asks = 0
+_save_asks_reported = 0
+_save_action_taken = False
 # The scene's change time when last loaded or saved (vtkMRMLScene can't reset its own).
 _scene_baseline_mtime = 0
 _scene_state_checked_at = 0.0
@@ -1573,6 +1577,7 @@ def maintain_ready_marker() -> None:
         if not _window_synced_on_startup:
             _window_synced_on_startup = True
             QTimer.singleShot(800, run_window_size_sync)
+        take_over_save_action()
         QTimer.singleShot(2000, maintain_ready_marker)
     else:
         QTimer.singleShot(500, maintain_ready_marker)
@@ -1892,11 +1897,40 @@ def scene_modified() -> bool:
 
 
 def report_scene_state(force: bool = False) -> None:
-    global _scene_modified_reported
+    global _scene_modified_reported, _save_asks_reported
     modified = scene_modified()
-    if force or modified != _scene_modified_reported:
-        if write_marker(SCENE_STATE_FILE, {"modified": modified, "updatedAt": now_iso()}):
-            _scene_modified_reported = modified
+    if force or modified != _scene_modified_reported or _save_asks != _save_asks_reported:
+        state = {"modified": modified, "saveAsks": _save_asks, "updatedAt": now_iso()}
+        if write_marker(SCENE_STATE_FILE, state):
+            _scene_modified_reported, _save_asks_reported = modified, _save_asks
+
+
+def ask_page_to_save() -> None:
+    """File > Save Data (Ctrl+S, the toolbar's Save). Slicer's own save writes only inside the
+    seat, which isn't kept and can't be downloaded, so the page's Save (to the case) is asked for
+    instead: it acts on each new count in SCENE_STATE_FILE."""
+    global _save_asks
+    _save_asks += 1
+    log("[slicer_session] Save Data chosen: asking the page to save to the case")
+    report_scene_state(force=True)
+
+
+def take_over_save_action() -> None:
+    """Point Slicer's Save Data (menu, shortcut and toolbar share one action) at ask_page_to_save."""
+    global _save_action_taken
+    if _save_action_taken:
+        return
+    try:
+        action = slicer.util.mainWindow().findChild(QAction, "FileSaveSceneAction")
+        if action is None:
+            return
+        action.triggered.disconnect()
+        action.connect("triggered()", ask_page_to_save)
+        _save_action_taken = True
+        log("[slicer_session] Save Data now saves to the case, through the page")
+    except Exception as exc:
+        _save_action_taken = True  # tried: not again every 2 s
+        log(f"[slicer_session] Could not take over Save Data: {exc}")
 
 
 def mark_scene_unchanged() -> None:

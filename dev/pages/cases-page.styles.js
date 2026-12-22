@@ -489,6 +489,33 @@ export const casesPageStyles = css`
         background: #090b14;
     }
 
+    /* Over the viewer's top edge, where someone using Slicer is looking; clicks pass through. */
+    .viewer-notice {
+        position: absolute;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2;
+        max-width: min(520px, calc(100% - 32px));
+        box-sizing: border-box;
+        padding: 10px 16px;
+        background: var(--color-panel, var(--color-surface, var(--color-background)));
+        color: var(--color-text-primary);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+        font-size: 0.95rem;
+        font-weight: 500;
+        line-height: 1.4;
+        pointer-events: none;
+    }
+
+    .viewer-notice.error {
+        background: var(--color-status-error-bg);
+        color: var(--color-status-error-fg);
+        border-color: var(--color-status-error-border);
+    }
+
     .loading-overlay {
         position: absolute;
         inset: 0;
@@ -525,12 +552,6 @@ export const casesPageStyles = css`
         font-weight: 500;
         font-size: 0.9rem;
         line-height: 1.4;
-    }
-
-    .save-indicator {
-        font-size: 0.85rem;
-        color: var(--color-text-secondary);
-        white-space: nowrap;
     }
 
     .viewer-error-message {

@@ -176,9 +176,10 @@ export async function stopViewerSession({
  * What closing a Full Slicer viewer could lose. `sceneModified`: the scene changed since it was
  * loaded or saved, as Slicer tracks it (null if unknown: no answer, or a seat that doesn't say).
  * `seatWork`: { count, files: [{ name, changedCopy }] } of files in the seat's folder that aren't in the case (null if unknown).
+ * `saveAsks`: times Slicer's own Save Data was chosen since the seat started (null if unknown).
  */
 export async function readSeatUnsavedState({ statusUrl, seatId }) {
-    const unknown = { sceneModified: null, seatWork: null };
+    const unknown = { sceneModified: null, seatWork: null, saveAsks: null };
     if (!statusUrl) return unknown;
     try {
         const url = new URL(statusUrl, window.location.origin);
@@ -189,6 +190,7 @@ export async function readSeatUnsavedState({ statusUrl, seatId }) {
         return {
             sceneModified: typeof data?.sceneModified === 'boolean' ? data.sceneModified : null,
             seatWork: Number.isInteger(data?.seatWork?.count) ? data.seatWork : null,
+            saveAsks: Number.isInteger(data?.saveAsks) ? data.saveAsks : null,
         };
     } catch {
         return unknown;

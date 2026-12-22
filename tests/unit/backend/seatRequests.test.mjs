@@ -112,15 +112,17 @@ test("a saved scene is read out only if it's a plain file of its own, not a link
     assert.throws(() => openSeatFileStream(path.join(s.dir, '.save-linked.mrb')), /not a regular file/);
 });
 
-test("the seat's scene state: whether it changed; null when not known", async () => {
+test("the seat's scene state: whether it changed, and Save Data chosen in Slicer; null when not known", async () => {
     const { readSceneState } = await import('../../../backend/src/slicerGui/paths.js');
     const s = seat();
     const state = path.join(s.dir, '.scene-state.json');
-    const unknown = { sceneModified: null };
+    const unknown = { sceneModified: null, saveAsks: null };
     assert.deepEqual(readSceneState(s.userId, 1), unknown); // a seat from before it was reported
-    fs.writeFileSync(state, JSON.stringify({ modified: true }));
-    assert.deepEqual(readSceneState(s.userId, 1), { sceneModified: true });
-    fs.writeFileSync(state, JSON.stringify({ modified: 'yes' }));
+    fs.writeFileSync(state, JSON.stringify({ modified: true, saveAsks: 2 }));
+    assert.deepEqual(readSceneState(s.userId, 1), { sceneModified: true, saveAsks: 2 });
+    fs.writeFileSync(state, JSON.stringify({ modified: false }));
+    assert.deepEqual(readSceneState(s.userId, 1), { sceneModified: false, saveAsks: null });
+    fs.writeFileSync(state, JSON.stringify({ modified: 'yes', saveAsks: -1 }));
     assert.deepEqual(readSceneState(s.userId, 1), unknown);
     fs.writeFileSync(state, '{"modified": "yes"');
     assert.deepEqual(readSceneState(s.userId, 1), unknown);
