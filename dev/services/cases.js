@@ -135,6 +135,25 @@ export async function openPayloadAttachmentFullSlicer(caseId, attachmentId, { st
     return parseResponse(res);
 }
 
+/**
+ * Save the scene open in a Full Slicer seat to the case: the server has the seat write it and adds
+ * it, replacing `attachmentId` for 'overwrite'. `adopt`: the seat carries on with the new file.
+ * Returns { attachment, replaced }, like savePayloadSlicerWebScene.
+ */
+export async function saveFullSlicerScene(caseId, attachmentId, { seatId, saveMode, name, adopt = false, signal } = {}) {
+    const res = await fetch(
+        `${API_URL}/api/cases/${encodeURIComponent(caseId)}/attachments/${encodeURIComponent(attachmentId)}/full-slicer-save`,
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ seatId, saveMode, name, adopt }),
+            signal,
+        }
+    );
+    return parseResponse(res);
+}
+
 // ── Collaborator management ────────────────────────────────────────────────
 
 /**

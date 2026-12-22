@@ -1,6 +1,7 @@
 /**
  * Case attachments: a Payload record per file, the bytes in storage under `storage_key`
- * (docs/files-and-uploads.md). Files arrive by TUS upload (routes/caseTus.js).
+ * (docs/files-and-uploads.md). Files arrive by TUS upload (routes/caseTus.js) or are saved from a
+ * Full Slicer seat (routes/caseFullSlicerSave.js).
  */
 
 import crypto from 'crypto';

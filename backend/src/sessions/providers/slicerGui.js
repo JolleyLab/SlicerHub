@@ -6,6 +6,7 @@ import {
     parseSlicerGuiSessionKey
 } from '../../slicerGui/paths.js';
 import { removeUnchangedCopies } from '../../slicerGui/stageFile.js';
+import { clearSeatRequests } from '../../slicerGui/seatRequests.js';
 import { reconcileSeatNetworks, removeSeatNetwork } from '../../slicerGui/seatNetwork.js';
 
 const docker = new Docker({
@@ -66,7 +67,10 @@ export async function stopSlicerGuiContainer({ sessionKey }) {
     await removeIfExists(containerName);
     try {
         const { userId, seatId, legacy } = parseSlicerGuiSessionKey(sessionKey);
-        if (!legacy) removeUnchangedCopies(userId, seatId);
+        if (!legacy) {
+            clearSeatRequests(userId, seatId); // ends a request still waiting
+            removeUnchangedCopies(userId, seatId);
+        }
     } catch (err) {
         console.warn(`Full Slicer: couldn't remove file copies of ${containerName}:`, err.code || err.message);
     }

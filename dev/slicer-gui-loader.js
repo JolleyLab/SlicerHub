@@ -341,27 +341,33 @@ function installWakeHandlers() {
 
 function installEmbedActivityBridge() {
     if (!embedded) return;
+    // Any activity keeps the seat alive; input (not a mouse passing over) also tells the page the
+    // scene may have changed, as SlicerWeb's frame does.
     const onActivity = () => notifyParentActivity();
+    const onInput = () => {
+        notifyParentActivity();
+        notifyParent('slicer-viewer-input');
+    };
     // Block Ctrl/Meta+wheel browser zoom over the viewer.
     const onWheel = (event) => {
-        onActivity();
+        onInput();
         if (event.ctrlKey || event.metaKey) {
             event.preventDefault();
         }
     };
-    ['pointerdown', 'keydown', 'touchstart', 'mousemove'].forEach((eventName) => {
-        window.addEventListener(eventName, onActivity, { passive: true, capture: true });
-    });
-    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    const listenTo = (target) => {
+        ['pointerdown', 'keydown', 'touchstart'].forEach((eventName) => {
+            target.addEventListener(eventName, onInput, { passive: true, capture: true });
+        });
+        target.addEventListener('mousemove', onActivity, { passive: true, capture: true });
+        target.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    };
+    listenTo(window);
     viewer.addEventListener('load', () => {
         polishVncChrome();
         try {
             const doc = viewer.contentDocument;
-            if (!doc) return;
-            ['pointerdown', 'keydown', 'touchstart', 'mousemove'].forEach((eventName) => {
-                doc.addEventListener(eventName, onActivity, { passive: true, capture: true });
-            });
-            doc.addEventListener('wheel', onWheel, { passive: false, capture: true });
+            if (doc) listenTo(doc);
         } catch {
             /* cross-origin VNC path */
         }

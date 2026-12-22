@@ -237,7 +237,9 @@ export function readLastLoadedFile(userId, seatId = 1) {
                 fileName: parsed.fileName || null,
                 useSimplifiedViewer: parsed.useSimplifiedViewer === true,
                 // Older markers without sceneLoaded are treated as loaded (soft-close era).
-                sceneLoaded: parsed.sceneLoaded !== false
+                sceneLoaded: parsed.sceneLoaded !== false,
+                // Each open rewrites it: tells a fresh open of the same file from the earlier one.
+                updatedAt: parsed.updatedAt || null,
             };
         }
     } catch {

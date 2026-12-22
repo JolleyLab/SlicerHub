@@ -859,6 +859,15 @@ avatarUpload: 'Upload photo',
      * Moved over a section at a time; an error whose key isn't here shows the server's message.
      */
     api: {
+        viewer: {
+            session_ended: 'The viewer session ended. Open the file again to continue.',
+            save_in_progress: 'This scene is already being saved. Wait for it to finish, then try again.',
+            save_failed: 'Slicer couldn’t save the scene. Please try again.',
+            save_name_required: 'Enter a name for the scene.',
+            save_name_too_long: 'That name is too long: use at most {max} characters.',
+            save_seat_missing: 'The viewer to save from is missing. Open the file again.',
+            save_other_file: 'This viewer is showing another file now. Open this one again to save it.',
+        },
         file: {
             delete_failed: 'This file couldn’t be removed from the server, so it’s still in the case. Please try again.',
             case_delete_failed: 'Some files couldn’t be removed from the server, so the case wasn’t deleted. Please try again.',

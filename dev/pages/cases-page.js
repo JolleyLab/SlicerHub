@@ -19,6 +19,7 @@ import {
     listComments, createComment,
     listCaseInvites, approveCaseInvite, rejectCaseInvite,
     savePayloadSlicerWebScene,
+    saveFullSlicerScene,
 } from '../services/cases.js';
 import '../components/people-dialog.js';
 import '../components/list-filter-tools.js';
@@ -268,7 +269,6 @@ export class CasesPage extends LitElement {
         this._sceneCopyResolver = null;
         // Overwrite saves by the attachment they replace: { abortCtrl, settled } (see _runBackgroundSave).
         this._overwrites = new Map();
-        this._lastSavedAttachmentId = null;
         this.errorDialogTitle = '';
         this.errorDialogMessage = '';
         this.errorDialogOffer = null;
@@ -418,6 +418,9 @@ export class CasesPage extends LitElement {
         };
         window.addEventListener('beforeunload', this._handleBeforeUnload);
 
+        this._viewerMessageHandler = (e) => this._handleViewerMessage(e);
+        window.addEventListener('message', this._viewerMessageHandler);
+
         this.loadCases();
         this._startCaseAccessWatch();
     }
@@ -436,6 +439,8 @@ export class CasesPage extends LitElement {
         this._stopCaseAccessWatch();
         window.removeEventListener('beforeunload', this._handleBeforeUnload);
         this._handleBeforeUnload = null;
+        window.removeEventListener('message', this._viewerMessageHandler);
+        this._viewerMessageHandler = null;
         if (this._popStateHandler) {
             window.removeEventListener('popstate', this._popStateHandler);
             this._popStateHandler = null;
@@ -1824,6 +1829,9 @@ export class CasesPage extends LitElement {
         this.openingAttachmentId = attachment.id;
         this.errorMessage = '';
         this.currentFileName = attachmentFileName(attachment);
+        this.currentAttachmentId = attachment.id; // what Save replaces
+        this.selectedCaseId = caseRow.id;
+        this.hasUnsavedChanges = false;
         this.viewerKind = VIEWER_KINDS.SLICER_GUI;
         this.viewerSimplified = useSimplified;
         this.viewerLoading = true;
@@ -2242,7 +2250,7 @@ export class CasesPage extends LitElement {
             this.isSavingScene = true;
             try {
                 const [file] = await slicer.readFiles([path]);
-                this._startSceneSave(file, { caseId, attachmentId, openId, mode: 'overwrite', target });
+                this._startSceneSave(this._slicerWebSave(caseId, file), { caseId, attachmentId, openId, target });
             } catch (err) {
                 this.errorMessage = this.userFacingError(err, t('errors.saveSceneFailed'));
             } finally {
@@ -2281,12 +2289,25 @@ export class CasesPage extends LitElement {
         return /\.mrb$/i.test(name) ? name : `${name.replace(/(\.nii\.gz|\.seg\.nrrd|\.[^.]+)$/i, '')}.mrb`;
     }
 
-    /** Upload a written scene in the background, as `_askSceneSaveTarget` decided. */
-    _startSceneSave(file, { caseId, attachmentId, openId, target }) {
-        this._runBackgroundSave(file, {
+    /** Save in the background with `save` (one of the two below), as `_askSceneSaveTarget` decided. */
+    _startSceneSave(save, { caseId, attachmentId, openId, target }) {
+        return this._runBackgroundSave(save, {
             caseId, attachmentId: attachmentId || null, saveMode: target.saveMode, name: target.name,
-            adoptOpenId: target.adopt ? openId : null,
+            adoptOpenId: target.adopt ? openId : null, viewer: { kind: this.viewerKind, openId },
         });
+    }
+
+    /** How a SlicerWeb scene is saved: uploading the file the frame wrote. */
+    _slicerWebSave(caseId, file) {
+        return (replacedId, options) => savePayloadSlicerWebScene(caseId, replacedId, file, options);
+    }
+
+    /**
+     * How a Full Slicer scene is saved: the server has the seat write it. With `adopt` the seat
+     * carries on with the new file, as the viewer does.
+     */
+    _fullSlicerSave(caseId, seatId, adopt) {
+        return (replacedId, { saveMode, name, signal }) => saveFullSlicerScene(caseId, replacedId, { seatId, saveMode, name, adopt, signal });
     }
 
     async _writeSlicerWebScene() {
@@ -2306,15 +2327,16 @@ export class CasesPage extends LitElement {
     }
 
     /**
-     * Save a written scene. An overwrite uploads a new attachment and deletes the old one, so the
+     * Save a scene with `save(replacedId, { saveMode, name, openWith, signal })`, which answers
+     * { attachment, replaced }. An overwrite adds a new attachment and deletes the old one, so the
      * file's id changes: the viewer that asked (`adoptOpenId`) moves on to the new id if it's still
      * open on that file, and a later overwrite of the same old id replaces what this one made.
      */
-    _runBackgroundSave(file, { caseId, attachmentId, saveMode, name, adoptOpenId = null, _attempt = 1 } = {}) {
+    _runBackgroundSave(save, { caseId, attachmentId, saveMode, name, adoptOpenId = null, viewer = null, _attempt = 1 } = {}) {
         const earlier = saveMode === 'overwrite' ? this._overwrites.get(attachmentId) : null;
         earlier?.abortCtrl.abort();
         const abortCtrl = new AbortController();
-        this._backgroundSave = { file, caseId, attachmentId, saveMode, name, adoptOpenId, error: null, abortCtrl };
+        this._backgroundSave = { save, caseId, attachmentId, saveMode, name, adoptOpenId, viewer, error: null, abortCtrl };
         this.hasUnsavedChanges = false;
         // A later save (another file, or Save as new) may start before this one ends: only the
         // latest one owns the error and retry state.
@@ -2325,7 +2347,7 @@ export class CasesPage extends LitElement {
                 abortCtrl.signal.throwIfAborted();
                 replacedId = savedId || attachmentId;
                 const openWith = this._attachment(caseId, replacedId)?.openWith || undefined;
-                return savePayloadSlicerWebScene(caseId, replacedId, file, { saveMode, name, openWith, signal: abortCtrl.signal });
+                return save(replacedId, { saveMode, name, openWith, signal: abortCtrl.signal });
             })
             .then((result) => {
                 // Too late to abort: the file was replaced all the same, so note its new id.
@@ -2368,7 +2390,7 @@ export class CasesPage extends LitElement {
                 await new Promise((resolve) => { setTimeout(resolve, 2000); });
                 if (abortCtrl.signal.aborted) return; // a newer save of the same file replaced it
                 if (isLatest()) {
-                    this._runBackgroundSave(file, { caseId, attachmentId, saveMode, name, adoptOpenId, _attempt: _attempt + 1 });
+                    this._runBackgroundSave(save, { caseId, attachmentId, saveMode, name, adoptOpenId, viewer, _attempt: _attempt + 1 });
                     return;
                 }
             }
@@ -2387,12 +2409,13 @@ export class CasesPage extends LitElement {
             }
             if (!this.showIframe || !latest) this.showToast(error);
         });
+        return settled; // for a caller that waits on it (failures are reported here all the same)
     }
 
     _retryBackgroundSave() {
         if (!this._backgroundSave) return;
-        const { file, caseId, attachmentId, saveMode, name, adoptOpenId } = this._backgroundSave;
-        this._runBackgroundSave(file, { caseId, attachmentId, saveMode, name, adoptOpenId });
+        const { save, caseId, attachmentId, saveMode, name, adoptOpenId, viewer } = this._backgroundSave;
+        this._runBackgroundSave(save, { caseId, attachmentId, saveMode, name, adoptOpenId, viewer });
     }
 
     async saveCurrentScene(mode = 'overwrite', name) {
@@ -2401,26 +2424,26 @@ export class CasesPage extends LitElement {
         if (!this.currentAttachmentId && !isBlankSlicerWeb) return false;
         if (this.isSavingScene) return false;
 
-        if (this.viewerKind === VIEWER_KINDS.SLICER_GUI) {
-            this.errorMessage = t('errors.saveSceneFailed');
-            return false;
-        }
-        if (mode === 'overwrite' && this.currentAttachmentId && !this.hasUnsavedChanges && this._lastSavedAttachmentId === this.currentAttachmentId) {
-            this.showSaveIndicator(t('files.saved'));
-            return true;
-        }
+        const isFullSlicer = this.viewerKind === VIEWER_KINDS.SLICER_GUI;
+        if (isFullSlicer && (!this._viewerSeatId || this._fullSlicerSaveRunning())) return false;
 
         const caseId = this.selectedCaseId;
         const attachmentId = this.currentAttachmentId;
         const openId = this._viewerOpenId;
+        const seatId = this._viewerSeatId;
         // Ask first, so the scene is written only once answered.
         const target = await this._askSceneSaveTarget({ mode, name });
         if (!target || this.isSavingScene) return false; // cancelled, or another save started meanwhile
+        if (isFullSlicer) {
+            if (openId !== this._viewerOpenId) return false; // the viewer closed or moved on meanwhile
+            this._startSceneSave(this._fullSlicerSave(caseId, seatId, target.adopt), { caseId, attachmentId, openId, target });
+            return true;
+        }
 
         this.isSavingScene = true;
         try {
             const file = await this._writeSlicerWebScene();
-            this._startSceneSave(file, { caseId, attachmentId, openId, target });
+            this._startSceneSave(this._slicerWebSave(caseId, file), { caseId, attachmentId, openId, target });
             return true;
         } catch (err) {
             this.errorMessage = this.userFacingError(err, t('errors.saveSceneFailed'));
@@ -2428,6 +2451,16 @@ export class CasesPage extends LitElement {
         } finally {
             this.isSavingScene = false;
         }
+    }
+
+    /**
+     * A Full Slicer save of the open viewer is under way: the server takes one at a time per seat,
+     * and the whole save happens there, so the header shows it until it ends.
+     */
+    _fullSlicerSaveRunning() {
+        const running = this._backgroundSave;
+        return Boolean(running && !running.error
+            && running.viewer?.kind === VIEWER_KINDS.SLICER_GUI && running.viewer.openId === this._viewerOpenId);
     }
 
     async saveCurrentSceneAsNew() {
@@ -2476,6 +2509,17 @@ export class CasesPage extends LitElement {
         const resolver = this._sceneCopyResolver;
         this._sceneCopyResolver = null;
         if (resolver) resolver(choice ?? null);
+    }
+
+    /**
+     * Input in the open Full Slicer viewer (slicer-gui-loader.js): its scene may have changed, so
+     * Save is offered, as for SlicerWeb (attachIframeActivityTracking).
+     */
+    _handleViewerMessage(event) {
+        if (event.origin !== window.location.origin || event.data?.type !== 'slicer-viewer-input') return;
+        if (this.viewerKind !== VIEWER_KINDS.SLICER_GUI || !this.showIframe) return;
+        if (event.source !== this.renderRoot?.querySelector('.viewer-iframe')?.contentWindow) return;
+        this.hasUnsavedChanges = true;
     }
 
     showSaveIndicator(message) {
@@ -3132,6 +3176,11 @@ export class CasesPage extends LitElement {
             ? `${viewerLabel}: ${this.currentFileName}`
             : viewerLabel;
         const isSlicerWeb = this.viewerKind === VIEWER_KINDS.SLICERWEB;
+        const canSave = this.canSaveToOpenCase()
+            && (isSlicerWeb || (this.viewerKind === VIEWER_KINDS.SLICER_GUI && Boolean(this.currentAttachmentId && this._viewerSeatId)));
+        const saving = this.isSavingScene || this._fullSlicerSaveRunning();
+        // Save waits for input in the viewer, which may have changed the scene.
+        const unchanged = Boolean(this.currentAttachmentId) && !this.hasUnsavedChanges;
         return html`
             <div
                 class="iframe-overlay"
@@ -3152,19 +3201,19 @@ export class CasesPage extends LitElement {
                                 ${t('files.retrySave')}
                             </button>
                         ` : ''}
-                        ${isSlicerWeb && this.canSaveToOpenCase() ? html`
+                        ${canSave ? html`
                             <button
                                 class="secondary-button"
                                 type="button"
-                                ?disabled=${this.viewerLoading || this.iframeUrl === 'about:blank' || this.isSavingScene || (!!this.currentAttachmentId && !this.hasUnsavedChanges)}
+                                ?disabled=${this.viewerLoading || this.iframeUrl === 'about:blank' || saving || unchanged}
                                 @click=${() => this.saveCurrentScene('overwrite')}
                             >
-                                ${this.isSavingScene ? t('common.saving') : t('files.saveScene')}
+                                ${saving ? t('common.saving') : t('files.saveScene')}
                             </button>
                             <button
                                 class="secondary-button"
                                 type="button"
-                                ?disabled=${this.viewerLoading || this.iframeUrl === 'about:blank' || this.isSavingScene}
+                                ?disabled=${this.viewerLoading || this.iframeUrl === 'about:blank' || saving}
                                 @click=${() => this.saveCurrentSceneAsNew()}
                             >
                                 ${t('files.saveAsNew')}

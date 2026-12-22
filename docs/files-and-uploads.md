@@ -29,6 +29,10 @@ Files are uploaded with the resumable **TUS** protocol in 8 MB chunks (`dev/serv
 
 `GET /api/cases/:id/attachments/:attachmentId` streams the file to any case member (a redirect to a signed URL once object storage exists). Deleting is for the uploader or a case admin. If a file can't be removed from disk, its record stays (and so does its case, when deleting one) and the person sees an error, so nothing is left on disk unseen. Viewers load files through the same route; nothing here is DRM: a file loaded into a viewer is in the browser's memory.
 
+## Saving from Full Slicer
+
+Save and Save as new in the viewer header call `POST /api/cases/:id/attachments/:attachmentId/full-slicer-save` (`backend/src/routes/caseFullSlicerSave.js`). The seat writes its scene as an `.mrb` in its folder (`slicerGui/seatRequests.js`, `slicer_session.py`), and the backend streams it into storage as a new file of the case (`storage.writeStream`, never held in memory). An overwrite then deletes the file that was open. Who may do what is the same as for SlicerWeb: collaborators add files, and only a file's uploader or a case admin replaces it. Only the file the seat is showing can be saved.
+
 ## SlicerWeb (in-browser viewer)
 
 "Open with… → SlicerWeb" runs 3D Slicer compiled to WebAssembly in the browser ([lassoan/SlicerWeb](https://github.com/lassoan/SlicerWeb)). No server session or GPU is used. A case's workflow chooses the extensions and start module.

@@ -1,4 +1,4 @@
-"""Poll for staged open requests and load in the running Slicer process."""
+"""Poll for staged open and save requests from the backend in the running Slicer process."""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,9 @@ READY_FILE = "/home/slicer/data/.slicer-ready"
 LAST_LOADED_FILE = "/home/slicer/data/.last-loaded.json"
 SCENE_LOADED_FILE = "/home/slicer/data/.scene-loaded.json"
 LOAD_RESULT_FILE = "/home/slicer/data/.load-result.json"
+# Requests from the backend (slicerGui/seatRequests.js): .<action>-request.json is answered in
+# .<action>-result.json. A save writes the scene to .save-<requestId>.mrb.
+SEAT_REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 LOG_FILE = "/home/slicer/data/slicer-session.log"
 POLL_MS = 250
 MAX_LOAD_ATTEMPTS = 30
@@ -55,6 +58,21 @@ def log(message: str) -> None:
             handle.write(line + "\n")
     except OSError:
         pass
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def write_marker(path: str, data: dict) -> bool:
+    """Write a small JSON file for the backend to read. False (and logged) if it couldn't."""
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data))
+        return True
+    except OSError as exc:
+        log(f"[slicer_session] Could not write {os.path.basename(path)}: {exc}")
+        return False
 
 
 def read_request() -> dict | None:
@@ -1269,17 +1287,13 @@ def build_cleaned_mrb(path: str) -> str | None:
 
 
 def write_load_result(success: bool, payload: dict | None = None, error: str = "") -> None:
-    try:
-        with open(LOAD_RESULT_FILE, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "success": success is True,
-                "fileId": payload.get("fileId") if payload else None,
-                "path": (payload or {}).get("containerPath"),
-                "error": error or None,
-                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }))
-    except OSError as exc:
-        log(f"[slicer_session] Could not write load result: {exc}")
+    write_marker(LOAD_RESULT_FILE, {
+        "success": success is True,
+        "fileId": payload.get("fileId") if payload else None,
+        "path": (payload or {}).get("containerPath"),
+        "error": error or None,
+        "updatedAt": now_iso(),
+    })
 
 
 def persist_scene_loaded(payload: dict) -> None:
@@ -1289,7 +1303,7 @@ def persist_scene_loaded(payload: dict) -> None:
         "fileName": payload.get("fileName") or payload.get("stagedName"),
         "useSimplifiedViewer": payload.get("useSimplifiedViewer") is True,
         "sceneLoaded": True,
-        "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "updatedAt": now_iso(),
     })
     # Prefer a slicer-owned marker. Backend often creates .last-loaded.json as root,
     # which this process cannot overwrite (EACCES) on Docker Desktop binds.
@@ -1517,15 +1531,7 @@ def rewrite_open_request(payload: dict) -> None:
 
 
 def set_busy(message: str = "loading") -> None:
-    try:
-        with open(BUSY_FILE, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "busy": True,
-                "message": message,
-                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }))
-    except OSError as exc:
-        log(f"[slicer_session] Could not write busy file: {exc}")
+    write_marker(BUSY_FILE, {"busy": True, "message": message, "updatedAt": now_iso()})
 
 
 def clear_busy() -> None:
@@ -1544,17 +1550,9 @@ def clear_ready() -> None:
 
 def mark_ready() -> None:
     global _ready_announced
-    try:
-        with open(READY_FILE, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "ready": True,
-                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }))
-        if not _ready_announced:
-            log("[slicer_session] Ready for open requests")
-            _ready_announced = True
-    except OSError as exc:
-        log(f"[slicer_session] Could not write ready file: {exc}")
+    if write_marker(READY_FILE, {"ready": True, "updatedAt": now_iso()}) and not _ready_announced:
+        log("[slicer_session] Ready for open requests")
+        _ready_announced = True
 
 
 _window_synced_on_startup = False
@@ -1753,6 +1751,82 @@ def poll_open_requests() -> None:
         _busy = False
 
 
+def saved_scene_path(request_id: str) -> str:
+    return f"/home/slicer/data/.save-{request_id}.mrb"
+
+
+def seat_request_file(action: str, kind: str) -> str:
+    return f"/home/slicer/data/.{action}-{kind}.json"
+
+
+def claim_seat_request(action: str) -> str:
+    """Read and remove a request; its id, or "" if it's malformed."""
+    path = seat_request_file(action, "request")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            request_id = str(json.load(handle).get("requestId") or "")
+    except (OSError, ValueError, AttributeError) as exc:
+        log(f"[slicer_session] Invalid {action} request: {exc}")
+        request_id = ""
+    try:
+        os.remove(path)
+    except OSError as exc:
+        log(f"[slicer_session] Could not remove {action} request: {exc}")
+    return request_id if SEAT_REQUEST_ID.match(request_id) else ""
+
+
+def save_scene_to(path: str) -> str:
+    """Write the whole scene as an MRB at path. Returns an error message, "" on success."""
+    try:
+        if os.path.lexists(path):
+            os.remove(path)
+        log(f"[slicer_session] saveScene: {os.path.basename(path)}")
+        if not slicer.util.saveScene(path):
+            return "saveScene failed"
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            return "saveScene wrote no file"
+        return ""
+    except Exception as exc:
+        log(f"[slicer_session] saveScene crashed: {exc}")
+        log(traceback.format_exc())
+        return str(exc) or "saveScene failed"
+
+
+def save_request(request_id: str) -> str:
+    """Write the open scene for the backend to add to the case."""
+    return save_scene_to(saved_scene_path(request_id))
+
+
+SEAT_REQUESTS = (("save", save_request),)
+
+
+def poll_seat_requests() -> None:
+    """Answer a request from the backend, one at a time."""
+    global _busy
+    if _busy or not ui_ready():
+        return
+    for action, handle in SEAT_REQUESTS:
+        if not os.path.isfile(seat_request_file(action, "request")):
+            continue
+        # Claim first: saving may process events, and so re-enter this poller.
+        request_id = claim_seat_request(action)
+        if not request_id:
+            continue
+        _busy = True
+        try:
+            error = handle(request_id)
+        finally:
+            _busy = False
+        write_marker(seat_request_file(action, "result"), {
+            "requestId": request_id,
+            "success": not error,
+            "error": error or None,
+            "updatedAt": now_iso(),
+        })
+        log(f"[slicer_session] {action.capitalize()} {'failed: ' + error if error else 'done'}")
+        return
+
+
 def start_polling() -> None:
     global _poll_timer
     enable_developer_mode()
@@ -1764,6 +1838,7 @@ def start_polling() -> None:
         log(f"[slicer_session] SlicerHeart layout registration failed: {exc}")
     _poll_timer = QTimer()
     _poll_timer.timeout.connect(poll_open_requests)
+    _poll_timer.timeout.connect(poll_seat_requests)
     _poll_timer.start(POLL_MS)
     QTimer.singleShot(500, maintain_ready_marker)
     QTimer.singleShot(500, poll_open_requests)

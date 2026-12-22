@@ -58,6 +58,22 @@ export function copyIntoSeat(sourcePath, destPath) {
     });
 }
 
+/**
+ * A stream of a file the seat wrote (a saved scene), to copy out. Refused unless it's a regular
+ * file with no other name: a hard link could stand in for a file the seat's user can't read.
+ */
+export function openSeatFileStream(filePath) {
+    const fd = fs.openSync(filePath, fs.constants.O_RDONLY | NO_FOLLOW);
+    try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || stat.nlink !== 1) throw new Error('not a regular file');
+        return { stream: fs.createReadStream(null, { fd }), size: stat.size };
+    } catch (err) {
+        fs.closeSync(fd);
+        throw err;
+    }
+}
+
 function makeSeatWritable(fd) {
     try {
         fs.fchmodSync(fd, 0o666);
