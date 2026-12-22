@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { pipeline } from 'stream/promises';
 import { CASE_KEY_PREFIX, AVATAR_KEY_PREFIX, WORKFLOW_ICON_KEY_PREFIX, ALLOWED_KEY_ROOTS } from './contract.js';
 
 class LocalStorage {
@@ -44,6 +46,21 @@ class LocalStorage {
         fs.mkdirSync(path.dirname(resolved), { recursive: true });
         fs.writeFileSync(resolved, buffer);
         return { key: this.normalizeKey(key), bytes: buffer.length, contentType };
+    }
+
+    /** Written beside the key first, so a failed or partial write never shows at the key. */
+    async writeStream({ key, stream, contentType }) {
+        const resolved = this.resolvePath(key);
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        const partial = `${resolved}.${crypto.randomUUID()}.partial`;
+        try {
+            await pipeline(stream, fs.createWriteStream(partial, { flags: 'wx' }));
+            const { size } = fs.statSync(partial);
+            fs.renameSync(partial, resolved);
+            return { key: this.normalizeKey(key), bytes: size, contentType };
+        } finally {
+            fs.rmSync(partial, { force: true });
+        }
     }
 
     /** Rejects if the file can't be opened (ENOENT: missing). */

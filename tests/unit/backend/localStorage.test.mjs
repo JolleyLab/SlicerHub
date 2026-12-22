@@ -29,3 +29,14 @@ test('a file that stays on disk is an error', async () => {
     fs.mkdirSync('caseFiles/stuck'); // rm without recursive refuses a folder
     await assert.rejects(storage.delete('caseFiles/stuck'));
 });
+
+test('a streamed write lands at its key; a failed one leaves nothing behind', async () => {
+    const { Readable } = await import('node:stream');
+    const written = await storage.writeStream({ key: 'caseFiles/scene', stream: Readable.from(['big ', 'scene']) });
+    assert.deepEqual(written, { key: 'caseFiles/scene', bytes: 9, contentType: undefined });
+    assert.equal(fs.readFileSync('caseFiles/scene', 'utf8'), 'big scene');
+
+    const failing = Readable.from((async function* () { yield 'half'; throw new Error('seat went away'); })());
+    await assert.rejects(storage.writeStream({ key: 'caseFiles/broken', stream: failing }), /seat went away/);
+    assert.equal(fs.readdirSync('caseFiles').some((n) => n.startsWith('broken')), false);
+});

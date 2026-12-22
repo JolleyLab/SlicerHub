@@ -12,6 +12,9 @@
  * - normalizeKey(filePath) -> key
  * - exists(key) -> boolean
  * - write({ key, buffer, contentType? })
+ * - writeStream({ key, stream, contentType? }) -> { key, bytes }
+ *   For large files (a scene saved from Full Slicer): never held in memory. Nothing is left at the
+ *   key if the stream fails. Azure: BlockBlobClient.uploadStream; S3: @aws-sdk/lib-storage Upload.
  * - openReadStream(key) -> Readable
  * - stat(key) -> { size }
  * - delete(key)

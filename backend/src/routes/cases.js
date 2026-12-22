@@ -14,6 +14,7 @@ import { displayNameWithoutEmail, isPlatformAdmin } from '../services/personPriv
 import { avatarUrlFor } from '../services/avatars.js';
 import { listRecentActivityKC } from '../services/recentActivity.js';
 import { createNotification } from '../services/notifications.js';
+import { removeAttachment } from '../services/attachments.js';
 import { stageCachedFileForSlicerGui, readSlicerGuiBusyStatus } from '../slicerGui/stageFile.js';
 import { buildSlicerGuiViewerPath, writeLastLoadedFile, readLoadResultFile } from '../slicerGui/paths.js';
 import {
@@ -67,23 +68,6 @@ function parseOptionalSeatId(raw) {
     const n = Number(raw);
     if (!Number.isInteger(n) || n < 1) return null;
     return n;
-}
-
-
-/**
- * Delete an attachment's stored file, then its record. If the file can't be deleted the record
- * stays, so it's still listed and can be deleted again, rather than left on disk unseen.
- * @returns {Promise<boolean>} whether it's gone
- */
-async function removeAttachment(payload, att) {
-    try {
-        await storage.delete(att.storage_key);
-    } catch (err) {
-        console.error(`[cases] couldn't delete the stored file of attachment ${att.id}:`, err?.code || err?.message);
-        return false;
-    }
-    await payload.delete({ collection: 'attachments', id: att.id });
-    return true;
 }
 
 export default function casesRoutes(app) {
