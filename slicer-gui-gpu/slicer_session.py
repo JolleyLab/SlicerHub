@@ -199,6 +199,40 @@ def set_selection_volume_id(selection, volume_id: str) -> None:
             pass
 
 
+def is_image_volume(node) -> bool:
+    """A greyscale image: not a label map, nor colour (scene-view screenshots are vector volumes)."""
+    return bool(node) and node.IsA("vtkMRMLScalarVolumeNode") and not (
+        node.IsA("vtkMRMLLabelMapVolumeNode") or node.IsA("vtkMRMLVectorVolumeNode"))
+
+
+def main_image_volume():
+    """The image a scene is about: a sequence's (e.g. 4D echo), else the active volume, else the first."""
+    for browser in iter_nodes("vtkMRMLSequenceBrowserNode"):
+        sequence = browser.GetMasterSequenceNode()
+        proxy = browser.GetProxyNode(sequence) if sequence else None
+        if is_image_volume(proxy):
+            return proxy
+    selection = slicer.app.applicationLogic().GetSelectionNode()
+    active = slicer.mrmlScene.GetNodeByID(selection_volume_id(selection) or "")
+    if is_image_volume(active):
+        return active
+    return next((node for node in iter_nodes("vtkMRMLScalarVolumeNode") if is_image_volume(node)), None)
+
+
+def show_image_if_none() -> None:
+    """A scene saved with no image in any slice view gets its main image, keeping the saved fields of view."""
+    try:
+        composites = iter_nodes("vtkMRMLSliceCompositeNode")
+        if any(c.GetBackgroundVolumeID() or c.GetForegroundVolumeID() for c in composites):
+            return
+        volume = main_image_volume()
+        if volume:
+            slicer.util.setSliceViewerLayers(background=volume, fit=False)
+            log(f"[slicer_session] No image in the slice views; showing {volume.GetName()}")
+    except Exception as exc:
+        log(f"[slicer_session] Could not fill in the slice views' image: {exc}")
+
+
 def refresh_slice_views(*, fit: bool = True) -> None:
     layout_manager = slicer.app.layoutManager()
     if not layout_manager:
@@ -1287,8 +1321,6 @@ def load_mrb_scene(path: str) -> bool:
     cleaned_path = None
     try:
         log(f"[slicer_session] loadScene: {os.path.basename(path)}")
-        slicer.mrmlScene.Clear(0)
-        slicer.app.processEvents()
         try:
             ok = bool(slicer.util.loadScene(path))
         except Exception as exc:
@@ -1332,6 +1364,30 @@ def load_mrb_scene(path: str) -> bool:
                 shutil.rmtree(os.path.dirname(cleaned_path), ignore_errors=True)
             except Exception:
                 pass
+
+
+def clear_scene_for_load():
+    """Each open replaces the scene: a warm seat would otherwise add the file to the last one.
+    A module left open keeps the replaced scene's nodes (reloaded ones reuse their IDs, so it
+    doesn't notice; Segmentations then edits a removed segmentation), so park on Data while the
+    scene is replaced. Returns the module to go back to, if any."""
+    module = slicer.util.selectedModule()
+    parked = module if module and module != "Data" else None
+    if parked:
+        slicer.util.selectModule("Data")
+    slicer.mrmlScene.Clear(0)
+    slicer.app.processEvents()
+    return parked
+
+
+def return_to_module(module) -> None:
+    """Entering the module again picks up the new scene's nodes."""
+    if not module:
+        return
+    try:
+        slicer.util.selectModule(module)
+    except Exception as exc:
+        log(f"[slicer_session] Could not return to {module}: {exc}")
 
 
 def _load_mimics_project(path: str) -> bool:
@@ -1392,6 +1448,7 @@ def load_staged_file(path: str, defer_view_refresh: bool = False) -> bool:
         _last_load_error = "staged file missing"
         return False
 
+    parked_module = clear_scene_for_load()
     nodes_before = slicer.mrmlScene.GetNumberOfNodes()
     data_before = count_data_nodes()
     lower = path.lower()
@@ -1413,6 +1470,8 @@ def load_staged_file(path: str, defer_view_refresh: bool = False) -> bool:
         log(f"[slicer_session] Load exception: {exc}")
         log(traceback.format_exc())
         return False
+    finally:
+        return_to_module(parked_module)
 
     slicer.app.processEvents()
 
@@ -1632,6 +1691,7 @@ def poll_open_requests() -> None:
                 else:
                     select_start_module(payload.get("startModule"))
                 ensure_scene_layout_ready()
+                show_image_if_none()
                 schedule_view_refresh()
                 schedule_hide_load_overlay(_OVERLAY_HOLD_MS)
                 overlay_shown = False
