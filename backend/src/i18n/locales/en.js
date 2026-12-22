@@ -128,6 +128,7 @@ export default {
         case_access_lost: 'You no longer have access to this case, so the viewer was closed.',
         save_in_progress: 'This scene is already being saved. Wait for it to finish, then try again.',
         save_failed: "Slicer couldn't save the scene. Please try again.",
+        reset_failed: "Slicer couldn't clear the scene, so the viewer was stopped instead.",
         save_name_required: 'Enter a name for the scene.',
         save_name_too_long: 'That name is too long: use at most {max} characters.',
         save_seat_missing: 'The viewer to save from is missing. Open the file again.',

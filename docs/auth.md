@@ -60,7 +60,7 @@ Roles: `app-admin` (site admin), `app-org-admin` (registrations and groups), `ap
 
 | Rule | Value |
 |---|---|
-| Idle | 30 min (`SESSION_IDLE_MINUTES`). Only real use counts: the page reports keys, pointer, wheel and touch (also inside same-origin viewer frames) to `POST /api/auth/activity` at most once a minute. Polling and heartbeats don't extend a session. Tabs share the session; an idle tab asks the server before ending anything. |
+| Idle | 30 min (`SESSION_IDLE_MINUTES`). Only real use counts: the page reports keys, pointer, wheel and touch (also inside same-origin viewer frames) to `POST /api/auth/activity` at most once a minute. Polling and heartbeats don't extend a session. Tabs share the session; an idle tab asks the server before ending anything. Full Slicer closes two minutes earlier, saving unsaved changes as a new file ([files-and-uploads.md](files-and-uploads.md)). |
 | Absolute | 12 h from sign-in (`SESSION_MAX_HOURS`). A re-issued session (profile update) keeps the original sign-in time and retires the old token. |
 | Enforced | On every request, by the server. The browser timer only warns. |
 

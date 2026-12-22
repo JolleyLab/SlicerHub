@@ -19,9 +19,9 @@ test.after(() => {
 
 const src = (p) => new URL(`../../../backend/src/${p}`, import.meta.url).href;
 
-// The seat writes "scene" for each save asked of it.
+// The seat writes "scene" for each save asked of it, and clears its scene when reset.
 const seatSaves = [];
-const seat = { duringSave: null };
+const seat = { resets: [], resetFails: null, stopped: [], duringSave: null };
 mock.module(src('slicerGui/seatRequests.js'), {
     namedExports: {
         writeSeatScene: async (userId, seatId) => {
@@ -31,8 +31,15 @@ mock.module(src('slicerGui/seatRequests.js'), {
             seatSaves.push({ userId, seatId, scenePath });
             return scenePath;
         },
+        resetSeatScene: async (userId, seatId) => {
+            if (seat.resetFails) throw seat.resetFails;
+            seat.resets.push([userId, seatId]);
+        },
         clearSeatRequests: () => {},
     },
+});
+mock.module(src('slicerGui/sessionManager.js'), {
+    namedExports: { stopSlicerGuiSession: async ({ userId, seatId }) => { seat.stopped.push([userId, seatId]); } },
 });
 const stored = new Map();
 mock.module(src('storage/index.js'), {
@@ -55,6 +62,7 @@ mock.module(src('sessions/leaseRegistry.js'), {
 
 const { default: routes } = await import('../../../backend/src/routes/caseFullSlicerSave.js');
 const { readLastLoadedFile, writeLastLoadedFile } = await import('../../../backend/src/slicerGui/paths.js');
+const { ConflictError } = await import('../../../backend/src/utils/errors.js');
 
 const app = makeApp();
 routes(app);
@@ -67,7 +75,7 @@ const attachmentIds = () => mocks.payload.rows.attachments.map((a) => a.id);
 
 test.beforeEach(() => {
     seatSaves.length = 0;
-    seat.duringSave = null;
+    Object.assign(seat, { resets: [], resetFails: null, stopped: [], duringSave: null });
     replaced.length = 0;
     stored.clear();
     seedWorkflows();
@@ -168,4 +176,42 @@ test("a record that can't be created leaves nothing in storage, and the old file
     assert.equal(stored.size, 0);
     assert.deepEqual(attachmentIds(), [30, 31, 33]);
     assert.equal(fs.existsSync(seatSaves[0].scenePath), false);
+});
+
+const discard = (user, body = { seatId: 1 }) => dispatch(app, 'POST', '/api/cases/full-slicer-discard', { user, body });
+const seatDir = (user) => path.join(root, 'data', 'slicer-gui', 'users', String(user.id), 'seat1');
+
+test("discarding empties the caller's seat folder and clears its scene, keeping it running", async () => {
+    const dir = seatDir(MEMBER);
+    fs.writeFileSync(path.join(dir, 'mine.mrb'), 'saved in Slicer');
+    fs.writeFileSync(path.join(dir, '.slicer-ready'), '{"ready":true}');
+    const res = await discard(MEMBER);
+    assert.deepEqual(res.body, { reset: true });
+    assert.deepEqual(seat.resets, [['2', 1]]);
+    assert.deepEqual(seat.stopped, []);
+    assert.deepEqual(fs.readdirSync(dir), ['.slicer-ready']); // the seat's own status stays
+    assert.equal(fs.existsSync(path.join(seatDir(ADMIN), '.last-loaded.json')), true); // others' untouched
+});
+
+test("a seat that can't be cleared is stopped instead", async () => {
+    seat.resetFails = new Error('seat not answering');
+    const res = await discard(MEMBER);
+    assert.deepEqual(res.body, { reset: false, stopped: true });
+    assert.deepEqual(seat.stopped, [['2', 1]]);
+});
+
+test('a seat busy saving is left alone: nothing emptied, nothing stopped', async () => {
+    const dir = seatDir(MEMBER);
+    fs.writeFileSync(path.join(dir, 'mine.mrb'), 'saved in Slicer');
+    seat.resetFails = ConflictError.fromKey('viewer.save_in_progress');
+    const res = await discard(MEMBER);
+    assert.equal(res.status, 409);
+    assert.equal(res.error.messageKey, 'viewer.save_in_progress');
+    assert.deepEqual(seat.stopped, []);
+    assert.equal(fs.existsSync(path.join(dir, 'mine.mrb')), true);
+});
+
+test('discarding needs a seat', async () => {
+    assert.equal((await discard(MEMBER, {})).error.messageKey, 'viewer.save_seat_missing');
+    assert.equal(seat.resets.length, 0);
 });

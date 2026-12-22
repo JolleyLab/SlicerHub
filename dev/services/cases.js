@@ -154,6 +154,17 @@ export async function saveFullSlicerScene(caseId, attachmentId, { seatId, saveMo
     return parseResponse(res);
 }
 
+/** Discard the scene in a Full Slicer seat: its folder is emptied and its scene cleared, and it stays warm. */
+export async function discardFullSlicerScene(seatId) {
+    const res = await fetch(`${API_URL}/api/cases/full-slicer-discard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ seatId }),
+    });
+    return parseResponse(res);
+}
+
 // ── Collaborator management ────────────────────────────────────────────────
 
 /**

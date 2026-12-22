@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-requests-'));
 const startDir = process.cwd();
 process.chdir(root);
-const { writeSeatScene, clearSeatRequests } = await import('../../../backend/src/slicerGui/seatRequests.js');
+const { writeSeatScene, resetSeatScene, clearSeatRequests } = await import('../../../backend/src/slicerGui/seatRequests.js');
 
 test.after(() => {
     process.chdir(startDir);
@@ -110,4 +110,31 @@ test("a saved scene is read out only if it's a plain file of its own, not a link
     fs.writeFileSync(secret, 'not theirs');
     fs.linkSync(secret, path.join(s.dir, '.save-linked.mrb'));
     assert.throws(() => openSeatFileStream(path.join(s.dir, '.save-linked.mrb')), /not a regular file/);
+});
+
+test("the seat's scene state: whether it changed; null when not known", async () => {
+    const { readSceneState } = await import('../../../backend/src/slicerGui/paths.js');
+    const s = seat();
+    const state = path.join(s.dir, '.scene-state.json');
+    const unknown = { sceneModified: null };
+    assert.deepEqual(readSceneState(s.userId, 1), unknown); // a seat from before it was reported
+    fs.writeFileSync(state, JSON.stringify({ modified: true }));
+    assert.deepEqual(readSceneState(s.userId, 1), { sceneModified: true });
+    fs.writeFileSync(state, JSON.stringify({ modified: 'yes' }));
+    assert.deepEqual(readSceneState(s.userId, 1), unknown);
+    fs.writeFileSync(state, '{"modified": "yes"');
+    assert.deepEqual(readSceneState(s.userId, 1), unknown);
+});
+
+test('a reset is its own request, answered like a save, and one at a time with saves', async () => {
+    const s = seat();
+    const resetFile = path.join(s.dir, '.reset-request.json');
+    const resetting = resetSeatScene(s.userId, 1);
+    await assert.rejects(writeSeatScene(s.userId, 1), { statusCode: 409 });
+    while (!fs.existsSync(resetFile)) await sleep(10);
+    const { requestId } = JSON.parse(fs.readFileSync(resetFile, 'utf8'));
+    fs.rmSync(resetFile);
+    fs.writeFileSync(path.join(s.dir, '.reset-result.json'), JSON.stringify({ requestId, success: true }));
+    await resetting;
+    assert.equal(fs.existsSync(s.requestFile), false); // no save was asked for
 });

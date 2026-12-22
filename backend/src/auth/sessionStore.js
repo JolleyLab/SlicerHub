@@ -118,6 +118,17 @@ const countDeleted = (where) => deleteWhere(where).then((rows) => rows.length);
 export const deleteSessionByJti = (tokenJti) => countDeleted({ token_jti: { equals: String(tokenJti) } });
 export const deleteSessionsByKcSid = (kcSid) => countDeleted({ kc_sid: { equals: String(kcSid) } });
 export const deleteSessionsByUser = (userId) => countDeleted({ user_id: { equals: String(userId) } });
+/** How many of the user's sessions haven't reached their end: browsers still signed in. */
+export async function countLiveSessionsByUser(userId, now = Date.now()) {
+    const { totalDocs } = await client().count({
+        collection: COLLECTION,
+        where: { and: [
+            { user_id: { equals: String(userId) } },
+            { expires_at: { greater_than: new Date(now).toISOString() } },
+        ] },
+    });
+    return totalDocs;
+}
 /** Deletes sessions past their end (12 h, or procedure mode over); returns their Keycloak session ids. */
 export async function deleteExpiredSessions(now = Date.now()) {
     const rows = await deleteWhere({ expires_at: { less_than: new Date(now).toISOString() } });

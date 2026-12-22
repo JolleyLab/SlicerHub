@@ -20,6 +20,7 @@ import {
     listCaseInvites, approveCaseInvite, rejectCaseInvite,
     savePayloadSlicerWebScene,
     saveFullSlicerScene,
+    discardFullSlicerScene,
 } from '../services/cases.js';
 import '../components/people-dialog.js';
 import '../components/list-filter-tools.js';
@@ -51,9 +52,10 @@ import { getCachedLocalSlicerViewerOptions, getCachedUserPreferences } from '../
 import { resolveSlicerWebChannel } from '../services/features.js';
 import { listAllGroups } from '../services/groups.js';
 import { sendViewerHeartbeat } from '../utils/viewerHeartbeat.js';
-import { stopViewerSession } from '../utils/viewerSessionLifecycle.js';
+import { readSeatUnsavedState, stopViewerSession } from '../utils/viewerSessionLifecycle.js';
 import {
     installViewerActivityListeners,
+    getViewerIdleMs,
     markViewerActivity,
     resetViewerActivity
 } from '../utils/viewerActivity.js';
@@ -376,6 +378,13 @@ export class CasesPage extends LitElement {
         // If the viewer was open and we've navigated away from it, close it cleanly.
         // _doCloseViewer handles the stop request; history has already moved.
         if (this.showIframe && !newHasViewer) {
+            // The browser's Back on Full Slicer (Close clears _viewerPushedState first): put the
+            // viewer's entry back and close as Close does, which asks first if work could be lost.
+            if (this._viewerPushedState && this._fullSlicerWorkAtStake()) {
+                this._pushViewerHistory(this.selectedCaseId);
+                this.closeViewer();
+                return;
+            }
             this._viewerPushedState = false;
             this._doCloseViewer();
         }
@@ -401,8 +410,17 @@ export class CasesPage extends LitElement {
         this._popStateHandler = (e) => this._handlePopState(e);
         window.addEventListener('popstate', this._popStateHandler);
 
-        this._handleBeforeUnload = () => {
-            if (!this.showIframe || !this._viewerSessionToken) return;
+        // Closing or reloading the tab: the browser's own question, from what's known right now.
+        this._handleBeforeUnload = (event) => {
+            if (!this._fullSlicerMayLoseWork()) return;
+            event.preventDefault();
+            event.returnValue = '';
+        };
+        window.addEventListener('beforeunload', this._handleBeforeUnload);
+        // Released only once the page really goes (after any "Leave site?" was answered).
+        this._handlePageHide = (event) => {
+            // Kept in the back/forward cache: the page may come back, viewer and all.
+            if (event.persisted || !this.showIframe || !this._viewerSessionToken) return;
             const { stopUrl } = getViewerSessionEndpoints();
             stopViewerSession({
                 stopUrl,
@@ -416,7 +434,7 @@ export class CasesPage extends LitElement {
                 keepalive: true
             });
         };
-        window.addEventListener('beforeunload', this._handleBeforeUnload);
+        window.addEventListener('pagehide', this._handlePageHide);
 
         this._viewerMessageHandler = (e) => this._handleViewerMessage(e);
         window.addEventListener('message', this._viewerMessageHandler);
@@ -439,6 +457,9 @@ export class CasesPage extends LitElement {
         this._stopCaseAccessWatch();
         window.removeEventListener('beforeunload', this._handleBeforeUnload);
         this._handleBeforeUnload = null;
+        window.removeEventListener('pagehide', this._handlePageHide);
+        this._handlePageHide = null;
+        clearTimeout(this._seatStateTimer);
         window.removeEventListener('message', this._viewerMessageHandler);
         this._viewerMessageHandler = null;
         if (this._popStateHandler) {
@@ -1635,7 +1656,10 @@ export class CasesPage extends LitElement {
             });
         };
         ping();
-        this._heartbeatInterval = setInterval(ping, 20000);
+        this._heartbeatInterval = setInterval(() => {
+            ping();
+            this._readFullSlicerUnsaved(); // kept current for questions that can't wait for it
+        }, 20000);
     }
 
     stopHeartbeat() {
@@ -1651,13 +1675,18 @@ export class CasesPage extends LitElement {
         resetViewerActivity();
         const token = this._viewerSessionToken;
         const seatId = this._viewerSeatId;
+        const discard = this._discardOnClose;
+        this._discardOnClose = false;
         this.clearViewerUiState();
 
         if (!token) return;
-        await this._releaseViewerSession(token, seatId);
+        // A seat that couldn't be cleared is stopped, which empties it all the same; one still
+        // saving (409) is left to finish, as stopping it would lose that save.
+        const keep = !discard || await discardFullSlicerScene(seatId).then(() => true, (err) => err?.status === 409);
+        await this._releaseViewerSession(token, seatId, keep ? VIEWER_RELEASE_MODES.SOFT : VIEWER_RELEASE_MODES.HARD);
     }
 
-    _releaseViewerSession(sessionToken, seatId) {
+    _releaseViewerSession(sessionToken, seatId, mode = VIEWER_RELEASE_MODES.SOFT) {
         const { stopUrl } = getViewerSessionEndpoints();
         return stopViewerSession({
             stopUrl,
@@ -1666,14 +1695,101 @@ export class CasesPage extends LitElement {
                 kind: VIEWER_KINDS.SLICER_GUI,
                 sessionToken,
                 seatId,
-                mode: VIEWER_RELEASE_MODES.SOFT
+                mode
             })
         });
     }
 
-    // Public: called by the Close button. Full Slicer uses history.back() so the browser back button
-    // and the button are indistinguishable to the user; SlicerWeb closes directly (see below).
-    closeViewer() {
+    /** The Close button: asks first if Full Slicer has changes not saved to the case. */
+    async closeViewer() {
+        const choice = await this._askBeforeClosingFullSlicer();
+        if (choice === null) return; // keep editing, or the viewer closed meanwhile
+        // A save carries on in the background once closed; a cancelled one keeps the viewer open.
+        if (choice === 'save' && !await this.saveCurrentScene('overwrite')) return;
+        // Discarding clears the seat's scene and folder now; it stays warm for the next open.
+        this._discardOnClose = choice === 'discard';
+        this._closeViewerNow();
+    }
+
+    /**
+     * Whether to close Full Slicer: 'close' (nothing to lose), 'save' or 'discard' as answered,
+     * or null to stay. Asks after input in the viewer that Slicer counts as a change (or can't
+     * say), so browsing slices alone doesn't ask; and when files saved in the seat's folder aren't
+     * in the case, since the folder is emptied when the seat stops.
+     */
+    async _askBeforeClosingFullSlicer() {
+        if (!this._fullSlicerWorkAtStake()) return 'close';
+        const openId = this._viewerOpenId;
+        const unsaved = await this._readFullSlicerUnsaved();
+        if (openId !== this._viewerOpenId) return null;
+        if (!unsaved) return 'close';
+        this._unsavedClose = unsaved;
+        const choice = await this.promptUnsavedClose();
+        return openId === this._viewerOpenId ? choice : null;
+    }
+
+    /** Full Slicer is open on a case file. */
+    _fullSlicerOpen() {
+        return this.viewerKind === VIEWER_KINDS.SLICER_GUI && this.showIframe && Boolean(this.currentAttachmentId);
+    }
+
+    /** Full Slicer is open on a case file this person can save to, and no save of it is running. */
+    _fullSlicerWorkAtStake() {
+        return this._fullSlicerOpen() && this.canSaveToOpenCase() && !this._fullSlicerSaveRunning();
+    }
+
+    /** What closing would lose, from the seat's { sceneModified, seatWork }: { sceneChanged, seatWork }, or null. */
+    _fullSlicerUnsaved({ sceneModified, seatWork } = {}) {
+        const unsaved = { sceneChanged: this.hasUnsavedChanges && sceneModified !== false, seatWork: seatWork?.count ? seatWork : null };
+        return unsaved.sceneChanged || unsaved.seatWork ? unsaved : null;
+    }
+
+    /** Asks the seat (and keeps its answer for _fullSlicerMayLoseWork); null if nothing could be lost. */
+    async _readFullSlicerUnsaved() {
+        if (!this._fullSlicerWorkAtStake()) return null;
+        const openId = this._viewerOpenId;
+        const state = await readSeatUnsavedState({ statusUrl: getViewerSessionEndpoints().statusUrl, seatId: this._viewerSeatId });
+        if (openId !== this._viewerOpenId) return null;
+        this._seatUnsavedState = state;
+        return this._fullSlicerUnsaved(state);
+    }
+
+    /** For questions that must be answered at once (leaving the page, closing the tab): the last known state. */
+    _fullSlicerMayLoseWork() {
+        return this._fullSlicerWorkAtStake() && Boolean(this._fullSlicerUnsaved(this._seatUnsavedState ?? {}));
+    }
+
+    /** Leaving the cases page (side menu, sign-out): asked by the app shell. */
+    confirmLeave() {
+        return !this._fullSlicerMayLoseWork() || window.confirm(t('files.unsavedLeaveWarning'));
+    }
+
+    /** The seat folder's files that aren't in the case, for the close question. */
+    _seatWorkText({ count, files }) {
+        const listed = files.map(({ name, changedCopy }) => (changedCopy ? t('files.unsavedChangedCopy', { name }) : name)).join(', ');
+        return count > files.length ? t('files.unsavedSeatFilesMore', { names: listed, count: count - files.length }) : listed;
+    }
+
+    /** 'save', 'discard', or null to keep editing (also if dismissed). */
+    async promptUnsavedClose() {
+        this.requestUpdate(); // the question depends on this._unsavedClose
+        await this.updateComplete;
+        this.renderRoot?.querySelector('#unsaved-close-dialog')?.openDialog();
+        return new Promise((resolve) => {
+            this._unsavedCloseResolver = resolve;
+        });
+    }
+
+    finishUnsavedClose(choice) {
+        const resolver = this._unsavedCloseResolver;
+        this._unsavedCloseResolver = null;
+        this.renderRoot?.querySelector('#unsaved-close-dialog')?.closeDialog();
+        if (resolver) resolver(choice ?? null);
+    }
+
+    // Full Slicer uses history.back() so the browser back button and the Close button are
+    // indistinguishable to the user; SlicerWeb closes directly (see below).
+    _closeViewerNow() {
         if (this.viewerKind === VIEWER_KINDS.SLICERWEB) {
             // SlicerWeb's own frame navigation adds shared history entries, so history.back()
             // may only step the iframe. Close directly and fix the URL in place.
@@ -1695,11 +1811,33 @@ export class CasesPage extends LitElement {
         }
     }
 
-    // Called by the heartbeat idle timeout: clean up + fix URL in place (no back step).
+    // Called by the heartbeat idle timeout: clean up + fix URL in place (no back step). Nobody is
+    // there to ask, so changes to the scene are saved to the case as a new file first.
     async _handleViewerIdleTimeout() {
+        const unsaved = await this._readFullSlicerUnsaved();
+        const copy = unsaved?.sceneChanged ? this._saveIdleCopy() : null;
         this._viewerPushedState = false;
         await this._doCloseViewer();
         this._replaceUrlWithCase();
+        if (!copy) return;
+        const minutes = Math.round(getViewerIdleMs() / 60000);
+        const message = await copy.settled.then(
+            () => t('files.idleClosedSaved', { minutes, name: copy.name }),
+            (err) => t('files.idleClosedSaveFailed', { minutes, error: this.userFacingError(err, t('errors.saveSceneFailed')) }),
+        );
+        this.showErrorDialog({ title: t('files.idleClosedTitle'), message });
+    }
+
+    /** Save the open Full Slicer scene beside its file, named for when; { name, settled }. */
+    _saveIdleCopy() {
+        const pad = (n) => String(n).padStart(2, '0');
+        const now = new Date();
+        const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}.${pad(now.getMinutes())}`;
+        const name = `${t('files.idleSaveName', { name: this._sceneFileName().replace(/\.mrb$/i, ''), date })}.mrb`;
+        const target = { saveMode: 'saveAsNew', name, adopt: false };
+        const { selectedCaseId: caseId, currentAttachmentId: attachmentId, _viewerOpenId: openId } = this;
+        const settled = this._startSceneSave(this._fullSlicerSave(caseId, this._viewerSeatId, false), { caseId, attachmentId, openId, target });
+        return { name, settled };
     }
 
     /** Name, size and date; for a file that can't be opened, also why (else only a hover tooltip, out of reach by touch or keyboard). */
@@ -1799,11 +1937,13 @@ export class CasesPage extends LitElement {
         this._viewerSeatId = null;
         this.openingAttachmentId = '';
         this.hasUnsavedChanges = false;
+        this._seatUnsavedState = null;
         this.isSavingScene = false;
         this.saveIndicatorMessage = '';
         // A save question still open was about the viewer that just closed.
         if (this._sceneCopyResolver) this.finishSceneCopy(null);
         if (this._saveAsNewResolver) this.finishSaveAsNew(false);
+        if (this._unsavedCloseResolver) this.finishUnsavedClose(null);
         this._sceneCopyName = '';
     }
 
@@ -2520,6 +2660,9 @@ export class CasesPage extends LitElement {
         if (this.viewerKind !== VIEWER_KINDS.SLICER_GUI || !this.showIframe) return;
         if (event.source !== this.renderRoot?.querySelector('.viewer-iframe')?.contentWindow) return;
         this.hasUnsavedChanges = true;
+        // The seat reports whether its scene changed about once a second.
+        clearTimeout(this._seatStateTimer);
+        this._seatStateTimer = setTimeout(() => this._readFullSlicerUnsaved(), 1500);
     }
 
     showSaveIndicator(message) {
@@ -3250,6 +3393,31 @@ export class CasesPage extends LitElement {
                     ` : ''}
                 </div>
             </div>
+            <app-dialog
+                id="unsaved-close-dialog"
+                .title=${t('files.unsavedCloseTitle')}
+                @dialog-closed=${() => this.finishUnsavedClose(null)}
+            >
+                ${this._unsavedClose?.sceneChanged ? html`
+                    <p style="margin:0 0 0.75rem">${t('files.unsavedCloseBody', { name: this.currentFileName })}</p>
+                ` : ''}
+                ${this._unsavedClose?.seatWork ? html`
+                    <p style="margin:0 0 0.75rem">${t('files.unsavedSeatFiles')}</p>
+                    <p style="margin:0"><strong>${this._seatWorkText(this._unsavedClose.seatWork)}</strong></p>
+                ` : ''}
+                <button slot="actions" class="secondary-button" type="button"
+                    @click=${() => this.finishUnsavedClose(null)}>
+                    ${t('files.continueEditing')}
+                </button>
+                <button slot="actions" class="secondary-button" type="button"
+                    @click=${() => this.finishUnsavedClose('discard')}>
+                    ${t('files.discardAndClose')}
+                </button>
+                <button slot="actions" class="primary-button" type="button"
+                    @click=${() => this.finishUnsavedClose('save')}>
+                    ${t('files.saveAndClose')}
+                </button>
+            </app-dialog>
             <app-dialog
                 id="scene-copy-dialog"
                 .title=${t('files.sceneCopyTitle')}

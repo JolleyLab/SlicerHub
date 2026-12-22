@@ -15,8 +15,8 @@ import { avatarUrlFor } from '../services/avatars.js';
 import { listRecentActivityKC } from '../services/recentActivity.js';
 import { createNotification } from '../services/notifications.js';
 import { removeAttachment } from '../services/attachments.js';
-import { stageCachedFileForSlicerGui, readSlicerGuiBusyStatus } from '../slicerGui/stageFile.js';
-import { buildSlicerGuiViewerPath, writeLastLoadedFile, readLoadResultFile } from '../slicerGui/paths.js';
+import { stageCachedFileForSlicerGui, readSlicerGuiBusyStatus, listSeatWork } from '../slicerGui/stageFile.js';
+import { buildSlicerGuiViewerPath, writeLastLoadedFile, readLoadResultFile, readSceneState } from '../slicerGui/paths.js';
 import {
     ensureSlicerGuiSession,
     touchSlicerGuiSessionHeartbeat,
@@ -80,7 +80,12 @@ export default function casesRoutes(app) {
     app.get('/api/cases/full-slicer-status', authenticateToken, asyncHandler(async (req, res) => {
         const seatId = parseOptionalSeatId(req.query?.seatId) || 1;
         const userId = String(req.user.id);
-        const status = readSlicerGuiBusyStatus(userId, seatId);
+        const status = {
+            ...readSlicerGuiBusyStatus(userId, seatId),
+            // What closing the viewer could lose (the page asks first).
+            ...readSceneState(userId, seatId),
+            seatWork: listSeatWork(userId, seatId),
+        };
         if (!status.busy) {
             const loadResult = readLoadResultFile(userId, seatId);
             return res.json({ ...status, loadResult: loadResult || null });

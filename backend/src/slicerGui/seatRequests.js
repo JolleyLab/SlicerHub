@@ -3,6 +3,7 @@
  * backend writes `.<action>-request.json` in the seat folder, the seat claims it and answers in
  * `.<action>-result.json`. One request at a time per seat.
  *   save:  write the open scene as `.save-<requestId>.mrb`, for the backend to add to the case.
+ *   reset: discard the open scene, leaving the seat running and empty.
  */
 
 import crypto from 'crypto';
@@ -14,7 +15,8 @@ import { readSlicerReadyFile, slicerGuiUserDir } from './paths.js';
 
 const POLL_MS = 250;
 const SAVE_TIMEOUT_MS = 10 * 60 * 1000; // a large scene takes a while to compress
-const ACTIONS = ['save'];
+const RESET_TIMEOUT_MS = 30 * 1000;
+const ACTIONS = ['save', 'reset'];
 const SAVED_SCENE = /^\.save-[A-Za-z0-9-]+\.mrb$/;
 
 const requestPath = (dir, action) => path.join(dir, `.${action}-request.json`);
@@ -91,4 +93,9 @@ async function askSeat(userId, seatId, action, { timeoutMs, failedKey }) {
 export async function writeSeatScene(userId, seatId, { timeoutMs = SAVE_TIMEOUT_MS } = {}) {
     const requestId = await askSeat(userId, seatId, 'save', { timeoutMs, failedKey: 'viewer.save_failed' });
     return scenePath(slicerGuiUserDir(userId, seatId), requestId);
+}
+
+/** Have the seat discard its open scene; it stays running, for a quick next open. */
+export async function resetSeatScene(userId, seatId, { timeoutMs = RESET_TIMEOUT_MS } = {}) {
+    await askSeat(userId, seatId, 'reset', { timeoutMs, failedKey: 'viewer.reset_failed' });
 }

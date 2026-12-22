@@ -23,6 +23,9 @@ LOAD_RESULT_FILE = "/home/slicer/data/.load-result.json"
 # Requests from the backend (slicerGui/seatRequests.js): .<action>-request.json is answered in
 # .<action>-result.json. A save writes the scene to .save-<requestId>.mrb.
 SEAT_REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+# Whether the scene changed since it was loaded or saved (backend paths.js readSceneState).
+SCENE_STATE_FILE = "/home/slicer/data/.scene-state.json"
+SCENE_STATE_EVERY_S = 1.0
 LOG_FILE = "/home/slicer/data/slicer-session.log"
 POLL_MS = 250
 MAX_LOAD_ATTEMPTS = 30
@@ -48,6 +51,10 @@ _viewer_mode_simplified: bool | None = None
 _ready_timer = None
 _ready_announced = False
 _last_load_error = ""
+_scene_modified_reported: bool | None = None
+# The scene's change time when last loaded or saved (vtkMRMLScene can't reset its own).
+_scene_baseline_mtime = 0
+_scene_state_checked_at = 0.0
 
 
 def log(message: str) -> None:
@@ -1680,6 +1687,7 @@ def poll_open_requests() -> None:
                 write_load_result(True, payload)
             except Exception as exc:
                 log(f"[slicer_session] write_load_result failed: {exc}")
+            mark_scene_unchanged()
             log(f"[slicer_session] Done: {os.path.basename(path)}")
 
             try:
@@ -1694,6 +1702,10 @@ def poll_open_requests() -> None:
                 schedule_hide_load_overlay(_OVERLAY_HOLD_MS)
                 overlay_shown = False
                 keep_busy_for_overlay = True
+                # Refreshing the views touched display settings (and may have filled in the
+                # image): the scene as shown is what counts as unchanged. Taken just before the
+                # overlay goes, so an edit made as soon as it has gone still counts.
+                QTimer.singleShot(_OVERLAY_HOLD_MS - 100, mark_scene_unchanged)
                 QTimer.singleShot(_OVERLAY_HOLD_MS + 50, clear_busy)
             except Exception as exc:
                 log(f"[slicer_session] Post-load UI adjust failed (scene kept): {exc}")
@@ -1708,6 +1720,7 @@ def poll_open_requests() -> None:
                     pass
                 overlay_shown = False
                 clear_busy()
+                mark_scene_unchanged()
 
             return
 
@@ -1794,14 +1807,28 @@ def save_scene_to(path: str) -> str:
 
 def save_request(request_id: str) -> str:
     """Write the open scene for the backend to add to the case."""
-    return save_scene_to(saved_scene_path(request_id))
+    error = save_scene_to(saved_scene_path(request_id))
+    if not error:
+        mark_scene_unchanged()
+    return error
 
 
-SEAT_REQUESTS = (("save", save_request),)
+def reset_request(_request_id: str) -> str:
+    """Discard the open scene: the seat stays warm, empty (the backend empties its folder once this succeeds)."""
+    try:
+        slicer.mrmlScene.Clear(0)
+        mark_scene_unchanged()
+        return ""
+    except Exception as exc:
+        log(f"[slicer_session] Scene reset crashed: {exc}")
+        return str(exc) or "reset failed"
+
+
+SEAT_REQUESTS = (("save", save_request), ("reset", reset_request))
 
 
 def poll_seat_requests() -> None:
-    """Answer a request from the backend, one at a time."""
+    """Answer a save or reset request from the backend, one at a time."""
     global _busy
     if _busy or not ui_ready():
         return
@@ -1827,11 +1854,80 @@ def poll_seat_requests() -> None:
         return
 
 
+def scene_content_mtime() -> int:
+    """Newest change to the scene's data: nodes added or removed, data nodes, their display
+    settings, segments and markup points. Browsing (scrolling, rotating, choosing what a view
+    shows, stepping through a sequence's frames) leaves it alone. Slicer's own "modified since
+    read" flags can't be used: built-in nodes such as colour tables stay flagged even straight
+    after a save or load."""
+    times = [slicer.mrmlScene.GetMTime()]
+    browsers = iter_nodes("vtkMRMLSequenceBrowserNode")
+    for node in iter_nodes("vtkMRMLStorableNode"):
+        # A sequence's proxy shows its current frame, changing with each step; the sequence itself is counted.
+        if node.GetSingletonTag() or any(b.IsProxyNodeID(node.GetID()) for b in browsers):
+            continue
+        times.append(node.GetMTime())
+        if not node.IsA("vtkMRMLDisplayableNode"):
+            continue  # e.g. a sequence: storable, but nothing to display
+        for i in range(node.GetNumberOfDisplayNodes()):
+            display = node.GetNthDisplayNode(i)
+            if display:
+                times.append(display.GetMTime())
+        if node.IsA("vtkMRMLSegmentationNode") and node.GetSegmentation():
+            segmentation = node.GetSegmentation()
+            times.append(segmentation.GetMTime())
+            times += [segmentation.GetNthSegment(i).GetMTime() for i in range(segmentation.GetNumberOfSegments())]
+        if node.IsA("vtkMRMLMarkupsNode") and node.GetCurve() and node.GetCurve().GetPoints():
+            times.append(node.GetCurve().GetPoints().GetMTime())
+    return max(times)
+
+
+def scene_modified() -> bool:
+    """The scene's data changed since it was loaded or last saved."""
+    try:
+        return scene_content_mtime() > _scene_baseline_mtime
+    except Exception as exc:
+        log(f"[slicer_session] Could not tell whether the scene changed: {exc}")
+        return True  # unknown: better to ask before work is lost
+
+
+def report_scene_state(force: bool = False) -> None:
+    global _scene_modified_reported
+    modified = scene_modified()
+    if force or modified != _scene_modified_reported:
+        if write_marker(SCENE_STATE_FILE, {"modified": modified, "updatedAt": now_iso()}):
+            _scene_modified_reported = modified
+
+
+def mark_scene_unchanged() -> None:
+    """What was just loaded or saved is the baseline that scene_modified compares with."""
+    global _scene_baseline_mtime
+    try:
+        _scene_baseline_mtime = scene_content_mtime()
+    except Exception as exc:
+        log(f"[slicer_session] Could not reset the scene's modified state: {exc}")
+    report_scene_state(force=True)
+
+
+def poll_scene_state() -> None:
+    """Keep SCENE_STATE_FILE current, at most once a second, and not while loading or saving."""
+    global _scene_state_checked_at
+    now = time.monotonic()
+    if _busy or now - _scene_state_checked_at < SCENE_STATE_EVERY_S or not ui_ready():
+        return
+    _scene_state_checked_at = now
+    report_scene_state()
+
+
 def start_polling() -> None:
     global _poll_timer
     enable_developer_mode()
     clear_busy()
     clear_ready()
+    try:
+        os.remove(SCENE_STATE_FILE)  # from an earlier run of this seat
+    except OSError:
+        pass
     try:
         ensure_slicerheart_layouts()
     except Exception as exc:
@@ -1839,6 +1935,7 @@ def start_polling() -> None:
     _poll_timer = QTimer()
     _poll_timer.timeout.connect(poll_open_requests)
     _poll_timer.timeout.connect(poll_seat_requests)
+    _poll_timer.timeout.connect(poll_scene_state)
     _poll_timer.start(POLL_MS)
     QTimer.singleShot(500, maintain_ready_marker)
     QTimer.singleShot(500, poll_open_requests)

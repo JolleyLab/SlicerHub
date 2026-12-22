@@ -33,6 +33,10 @@ Files are uploaded with the resumable **TUS** protocol in 8 MB chunks (`dev/serv
 
 Save and Save as new in the viewer header call `POST /api/cases/:id/attachments/:attachmentId/full-slicer-save` (`backend/src/routes/caseFullSlicerSave.js`). The seat writes its scene as an `.mrb` in its folder (`slicerGui/seatRequests.js`, `slicer_session.py`), and the backend streams it into storage as a new file of the case (`storage.writeStream`, never held in memory). An overwrite then deletes the file that was open. Who may do what is the same as for SlicerWeb: collaborators add files, and only a file's uploader or a case admin replaces it. Only the file the seat is showing can be saved.
 
+The seat's folder is emptied when the seat stops, so nothing from a case stays on the GPU host; that includes anything saved there through Slicer's own Save dialog. Closing the viewer asks first if the scene has changes not saved to the case, or the folder holds files that aren't in the case. Discard & Close empties the folder and clears the scene but keeps the seat running, so the next open is quick (`POST /api/cases/full-slicer-discard`). Signing out stops the person's seats, unless they're still signed in elsewhere.
+
+The other ways out ask too. The browser's Back asks the same question as Close. Leaving the cases page (side menu, a notification, signing out) and closing or reloading the tab ask a plain "leave anyway?", from the seat state the page last fetched (every heartbeat, and shortly after input). The idle timeout (two minutes before the session's own idle sign-out, so the save is made while still signed in) can't ask anyone: if the scene has changes, it saves them to the case as a new file, `<name> (unsaved changes <date time>).mrb`, closes, and says so in a dialog that stays until dismissed. Files saved only in the seat's folder are not saved by the idle timeout.
+
 ## SlicerWeb (in-browser viewer)
 
 "Open with… → SlicerWeb" runs 3D Slicer compiled to WebAssembly in the browser ([lassoan/SlicerWeb](https://github.com/lassoan/SlicerWeb)). No server session or GPU is used. A case's workflow chooses the extensions and start module.

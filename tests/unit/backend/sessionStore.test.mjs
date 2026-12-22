@@ -15,6 +15,7 @@ const matches = (row, where) => {
     if ('equals' in cond) return row[key] === cond.equals;
     if ('exists' in cond) return (row[key] != null) === cond.exists;
     if ('less_than' in cond) return row[key] < cond.less_than;
+    if ('greater_than' in cond) return row[key] > cond.greater_than;
     throw new Error(`unsupported condition ${JSON.stringify(cond)}`);
 };
 const fakePayload = {
@@ -27,6 +28,9 @@ const fakePayload = {
         await tick();
         for (const doc of docs) if (rows.includes(doc)) rows.splice(rows.indexOf(doc), 1);
         return { docs };
+    },
+    async count({ where }) {
+        return { totalDocs: rows.filter((r) => matches(r, where)).length };
     },
     async update({ where, data }) {
         const docs = rows.filter((r) => matches(r, where));
@@ -44,7 +48,7 @@ mock.module('../../../backend/src/payload/index.js', {
 const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...args) => { const timer = realSetInterval(...args); timer.unref?.(); return timer; };
 
-const { deleteSessionByJti, deleteExpiredSessions, clearSessionProcedure } = await import('../../../backend/src/auth/sessionStore.js');
+const { deleteSessionByJti, deleteExpiredSessions, clearSessionProcedure, countLiveSessionsByUser } = await import('../../../backend/src/auth/sessionStore.js');
 
 const isoIn = (ms) => new Date(Date.now() + ms).toISOString();
 let nextId = 1;
@@ -91,4 +95,19 @@ test('turning procedure mode off twice at once reports it turned off once', asyn
     assert.deepEqual(await Promise.all([clearSessionProcedure(row.id), clearSessionProcedure(row.id)]), [true, false]);
     assert.equal(row.procedure_until, null);
     assert.equal(await clearSessionProcedure(row.id), false, 'already off');
+});
+
+test("live sessions are the user's own that haven't reached their end (sign-out stops seats at 0)", async () => {
+    rows.length = 0;
+    const at = (ms) => new Date(Date.UTC(2026, 0, 1) + ms).toISOString();
+    rows.push(
+        { user_id: 'u1', expires_at: at(60_000) },
+        { user_id: 'u1', expires_at: at(-60_000) }, // over, not yet swept
+        { user_id: 'u2', expires_at: at(60_000) },
+    );
+    const now = Date.UTC(2026, 0, 1);
+    assert.equal(await countLiveSessionsByUser('u1', now), 1);
+    rows.splice(0, 1);
+    assert.equal(await countLiveSessionsByUser('u1', now), 0);
+    rows.length = 0;
 });

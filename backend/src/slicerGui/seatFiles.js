@@ -22,9 +22,12 @@ function withRegularFile(filePath, flags, fn) {
     }
 }
 
+/** Run fn(fd, stat) on a file in the seat's folder, opened to read; throws if it isn't a regular file. */
+export const readSeatFile = (filePath, fn) => withRegularFile(filePath, fs.constants.O_RDONLY, fn);
+
 /** Parse a small JSON marker file. Throws if it's missing, malformed or not a regular file. */
 export function readSeatJson(filePath) {
-    return withRegularFile(filePath, fs.constants.O_RDONLY, (fd, stat) => {
+    return readSeatFile(filePath, (fd, stat) => {
         if (stat.size > MAX_MARKER_BYTES) throw new Error('marker file too large');
         const buffer = Buffer.alloc(stat.size);
         const length = fs.readSync(fd, buffer, 0, stat.size, 0);

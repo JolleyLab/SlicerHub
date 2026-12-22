@@ -1,5 +1,7 @@
 /**
- * Save the scene open in a Full Slicer seat: the seat writes an MRB in its folder
+ * Save or discard the scene open in a Full Slicer seat.
+ *
+ * Save: the seat writes an MRB in its folder
  * (slicerGui/seatRequests.js) and it's added to the case as a new file, which with `overwrite` replaces
  * the one opened. Same rules as a SlicerWeb save: collaborators add files; replacing one is for its
  * uploader or a case admin.
@@ -20,12 +22,16 @@ import { attachmentOpenFlags } from '../utils/attachmentFlags.js';
 import { addStreamToCase, removeAttachment } from '../services/attachments.js';
 import { noteFileReplaced } from '../slicerGui/caseAccessGuard.js';
 import { normalizeSlicerGuiSeatId, readLastLoadedFile, slicerGuiSessionKey, writeLastLoadedFile } from '../slicerGui/paths.js';
+import { emptySeatFolder } from '../slicerGui/stageFile.js';
+import { stopSlicerGuiSession } from '../slicerGui/sessionManager.js';
 import { openSeatFileStream } from '../slicerGui/seatFiles.js';
-import { writeSeatScene } from '../slicerGui/seatRequests.js';
+import { resetSeatScene, writeSeatScene } from '../slicerGui/seatRequests.js';
 import { patchSessionMetadata } from '../sessions/leaseRegistry.js';
 import { SESSION_KINDS } from '../sessions/kinds.js';
 
 const SAVE_MODES = new Set(['overwrite', 'saveAsNew']);
+// What the seat itself keeps current, left in place when a running seat is emptied.
+const SEAT_STATUS_FILES = ['.slicer-ready', '.scene-state.json'];
 const MAX_NAME_LENGTH = 255;
 
 /** The file name to save under: always an .mrb, since that's what the seat writes. */
@@ -126,4 +132,28 @@ export default function caseFullSlicerSaveRoutes(app) {
         });
     }));
 
+    /**
+     * Discard (Close › Discard & Close): clear the seat's scene and empty its folder, but keep it
+     * running, so the next open is quick. A seat that can't be reset is stopped instead, which
+     * empties it too; one busy saving is left alone (409). Body: { seatId }; always the caller's own seat.
+     */
+    app.post('/api/cases/full-slicer-discard', authenticateToken, asyncHandler(async (req, res) => {
+        const userId = String(req.user.id);
+        const seatId = parseSeatId(req.body?.seatId);
+        try {
+            await resetSeatScene(userId, seatId);
+        } catch (err) {
+            if (err.messageKey === 'viewer.save_in_progress') throw err;
+            console.warn(`[full-slicer] reset failed, stopping the seat (user ${userId}, seat ${seatId}):`, err.message);
+            await stopSlicerGuiSession({ userId, seatId });
+            return res.json({ reset: false, stopped: true });
+        }
+        emptySeatFolder(userId, seatId, { keep: SEAT_STATUS_FILES });
+        patchSessionMetadata(SESSION_KINDS.SLICER_GUI, slicerGuiSessionKey(userId, seatId), {
+            lastLoadedFileId: null,
+            lastLoadedFileName: null,
+            sceneLoaded: false,
+        });
+        res.json({ reset: true });
+    }));
 }

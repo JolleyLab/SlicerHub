@@ -201,6 +201,22 @@ export function readSlicerReadyFile(userId, seatId = 1) {
     }
 }
 
+/**
+ * What the seat reports of its scene (slicer_session.py, report_scene_state). `sceneModified`:
+ * changed since it was loaded or saved. Null if unknown, e.g. a seat image from before this.
+ */
+export function readSceneState(userId, seatId = 1) {
+    let state = null;
+    try {
+        state = readSeatJson(path.join(slicerGuiUserDir(userId, seatId), '.scene-state.json'));
+    } catch {
+        /* unknown */
+    }
+    return {
+        sceneModified: typeof state?.modified === 'boolean' ? state.modified : null,
+    };
+}
+
 export function loadResultFilePath(userId, seatId = 1) {
     return path.join(slicerGuiUserDir(userId, seatId), '.load-result.json');
 }
