@@ -126,9 +126,9 @@ const REALM_CONFIG = {
     editUsernameAllowed:         false,
     rememberMe:                  false,
     verifyEmail:                 true,
-    // "Forgot your password?" is off because of CVE-2026-18963 (a reset without the emailed link).
-    // Turn it back on only once every server runs a fixed Keycloak (see docker-compose.yml).
-    resetPasswordAllowed:        false,
+    // Needs Keycloak 26.7.2 or later: older 26.x lets anyone reset a password without the emailed
+    // link (CVE-2026-18963). docker-compose.yml pins the version.
+    resetPasswordAllowed:        true,
 
     // People sign in with their email address
     loginWithEmailAllowed:       true,
