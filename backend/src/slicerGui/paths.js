@@ -201,6 +201,25 @@ export function readSlicerReadyFile(userId, seatId = 1) {
     }
 }
 
+/**
+ * What the seat reports of its scene (slicer_session.py, report_scene_state). `sceneModified`:
+ * changed since it was loaded or saved. `saveAsks`: times Slicer's own Save Data was chosen since
+ * the seat started, each one a request for the page's Save. Null if unknown, e.g. a seat image
+ * from before this.
+ */
+export function readSceneState(userId, seatId = 1) {
+    let state = null;
+    try {
+        state = readSeatJson(path.join(slicerGuiUserDir(userId, seatId), '.scene-state.json'));
+    } catch {
+        /* unknown */
+    }
+    return {
+        sceneModified: typeof state?.modified === 'boolean' ? state.modified : null,
+        saveAsks: Number.isInteger(state?.saveAsks) && state.saveAsks >= 0 ? state.saveAsks : null,
+    };
+}
+
 export function loadResultFilePath(userId, seatId = 1) {
     return path.join(slicerGuiUserDir(userId, seatId), '.load-result.json');
 }
@@ -237,7 +256,9 @@ export function readLastLoadedFile(userId, seatId = 1) {
                 fileName: parsed.fileName || null,
                 useSimplifiedViewer: parsed.useSimplifiedViewer === true,
                 // Older markers without sceneLoaded are treated as loaded (soft-close era).
-                sceneLoaded: parsed.sceneLoaded !== false
+                sceneLoaded: parsed.sceneLoaded !== false,
+                // Each open rewrites it: tells a fresh open of the same file from the earlier one.
+                updatedAt: parsed.updatedAt || null,
             };
         }
     } catch {

@@ -84,7 +84,6 @@ export default {
         comment_text_required: 'Comment text is required',
         comment_too_long: 'Comment must be 5000 characters or less',
         attachment_not_found: 'Attachment not found',
-        edit_conflict: 'This file was modified by someone else after you opened it.',
         attachment_not_on_case: 'Attachment not found on this case',
         download_forbidden: 'Only case admins and collaborators can download files',
         case_attachment_ids_required: 'caseId and attachmentId are required',
@@ -126,7 +125,14 @@ export default {
         file_type_unsupported: "This file type can't be opened in the viewer yet.",
         session_token_missing: 'Viewer session is missing. Open the file again.',
         session_ended: 'The viewer session ended. Open the file again to continue.',
-        case_access_lost: 'You no longer have access to this case, so the viewer was closed.'
+        case_access_lost: 'You no longer have access to this case, so the viewer was closed.',
+        save_in_progress: 'This scene is already being saved. Wait for it to finish, then try again.',
+        save_failed: "Slicer couldn't save the scene. Please try again.",
+        reset_failed: "Slicer couldn't clear the scene, so the viewer was stopped instead.",
+        save_name_required: 'Enter a name for the scene.',
+        save_name_too_long: 'That name is too long: use at most {max} characters.',
+        save_seat_missing: 'The viewer to save from is missing. Open the file again.',
+        save_other_file: 'This viewer is showing another file now. Open this one again to save it.'
     },
     admin: {
         provision_rate_limit: 'Too many provision requests. Please wait and try again.',

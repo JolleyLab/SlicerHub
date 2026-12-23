@@ -26,7 +26,7 @@ import {
 import { authCookieOptions } from '../auth/session.js';
 import { encryptTokenPayload, decryptTokenPayload } from '../auth/tokenCrypto.js';
 import { getSessionOidc, applyBackchannelLogout, verifiedTokenClaims, endExpiredSessionsBeforeSignIn } from '../middleware/authMiddleware.js';
-import { deleteSessionByJti, touchSession, clearSessionProcedure } from '../auth/sessionStore.js';
+import { deleteSessionByJti, touchSession, clearSessionProcedure, countLiveSessionsByUser } from '../auth/sessionStore.js';
 import { procedureModeSettings, resolveProcedureRequest, procedureIntentFromQuery } from '../auth/procedureMode.js';
 import jwtLib from 'jsonwebtoken';
 
@@ -127,6 +127,19 @@ function publicUser(user) {
         preferences: user.preferences,
         avatarUrl: user.avatarUrl || null
     };
+}
+
+/**
+ * Stop the person's Full Slicer seats, which also empties their folders. Imported when needed:
+ * sessionManager.js starts Docker on load. Never fails the request it's part of.
+ */
+async function stopViewerSeats(userId, why) {
+    try {
+        const { stopSlicerGuiSession } = await import('../slicerGui/sessionManager.js');
+        await stopSlicerGuiSession({ userId: String(userId) });
+    } catch (err) {
+        console.warn(`Full Slicer cleanup (${why}):`, err.message);
+    }
 }
 
 export default function authRoutes(app) {
@@ -375,6 +388,11 @@ export default function authRoutes(app) {
         });
 
         await logoutCurrentSession(req, res);
+        // The last browser signed out: nothing from a case stays in a parked seat. While another
+        // is still signed in its viewer may be open, so seats are left to the lease watchdog.
+        if (claims?.userId && await countLiveSessionsByUser(claims.userId).catch(() => 1) === 0) {
+            await stopViewerSeats(claims.userId, 'sign-out');
+        }
         recordAuthEvent({ event: 'logout', provider: getAuthProviderName(), userId: claims?.userId ?? null });
         res.json({ message: 'Logout successful', ...(logoutUrl ? { logoutUrl, logoutAsksFirst: !idToken } : {}) });
     }));
@@ -489,12 +507,7 @@ export default function authRoutes(app) {
         const before = await getPreferencesByKcSub(kcSub);
         const preferences = await updatePreferencesByKcSub(kcSub, patch);
         if (viewerModeChanged(before, preferences)) {
-            try {
-                const { stopSlicerGuiSession } = await import('../slicerGui/sessionManager.js');
-                await stopSlicerGuiSession({ userId: String(req.user.id) });
-            } catch (err) {
-                console.warn('Full Slicer recycle after preference change:', err.message);
-            }
+            await stopViewerSeats(req.user.id, 'preference change');
         }
 
         res.json({ preferences });
@@ -540,12 +553,7 @@ export default function authRoutes(app) {
      */
     app.post('/api/auth/logout-all', requireAllowedWebOrigin, authenticateToken, asyncHandler(async (req, res) => {
         await logoutAllSessions(req.user, res);
-        try {
-            const { stopSlicerGuiSession } = await import('../slicerGui/sessionManager.js');
-            await stopSlicerGuiSession({ userId: String(req.user.id) });
-        } catch (err) {
-            console.warn('Full Slicer cleanup during logout-all:', err.message);
-        }
+        await stopViewerSeats(req.user.id, 'sign-out everywhere');
         recordAuthEvent({
             event: 'logout_all',
             provider: getAuthProviderName(),

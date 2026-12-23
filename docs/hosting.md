@@ -143,7 +143,7 @@ Browser → cloud entry point → backend ── private link ──► GPU serv
 | One host, and every seat is given all its GPUs | Placement: choose a host and GPU with room, and say so when they're all full |
 | Case files, open requests and seat status pass through shared local folders | The GPU service fetches files through short-lived links and reports status. Files are still removed when the seat stops or its user loses access to the case. |
 | nginx reaches a seat by its container name | Routing to the right host, with the same sign-in and seat-owner checks |
-| No save-back from Full Slicer to a case | Saved scenes return through the GPU service and get the same checks as uploads |
+| A scene saved from Full Slicer is read from the seat's local folder and streamed into storage | The GPU service streams it back instead; the save route stays the same, and the scene gets the same checks as uploads |
 
 Each host also needs its own identity to prove itself to the app (Azure Arc or a certificate, for example), [seat isolation](../slicer-gui-gpu/README.md#seats) and the daily add-ons sync.
 

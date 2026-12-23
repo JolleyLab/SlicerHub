@@ -19,7 +19,7 @@ import { Server as TusServer } from '@tus/server';
 import { FileStore } from '@tus/file-store';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { assertCaseAccess } from '../utils/caseAccess.js';
-import { isOpenWithKey } from '../services/workflows.js';
+import { createAttachmentRecord } from '../services/attachments.js';
 
 // FileStore writes files flat under this directory as {uploadId}.
 // The storage key is caseFiles/{uploadId} — matches CASE_KEY_PREFIX in contract.js.
@@ -98,18 +98,14 @@ export function registerCaseTusRoute(app, payload) {
             const storageKey = `caseFiles/${upload.id}`;
 
             try {
-                await payload.create({
-                    collection: 'attachments',
-                    data: {
-                        case:              parseInt(caseId, 10),
-                        storage_key:       storageKey,
-                        original_filename: originalFilename,
-                        mime_type:         mimeType,
-                        size_bytes:        upload.size ?? null,
-                        uploaded_by:       userId,
-                        // The uploader's choice of default; anything malformed is dropped, not fatal.
-                        open_with:         isOpenWithKey(meta.openWith) ? meta.openWith : null,
-                    },
+                await createAttachmentRecord(payload, {
+                    caseId,
+                    storageKey,
+                    filename: originalFilename,
+                    mimeType,
+                    size: upload.size,
+                    uploaderSub: userId,
+                    openWith: meta.openWith, // the uploader's choice of default
                 });
             } catch (err) {
                 console.error('[TUS] onUploadFinish failed:', {

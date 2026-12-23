@@ -14,8 +14,9 @@ import { displayNameWithoutEmail, isPlatformAdmin } from '../services/personPriv
 import { avatarUrlFor } from '../services/avatars.js';
 import { listRecentActivityKC } from '../services/recentActivity.js';
 import { createNotification } from '../services/notifications.js';
-import { stageCachedFileForSlicerGui, readSlicerGuiBusyStatus } from '../slicerGui/stageFile.js';
-import { buildSlicerGuiViewerPath, writeLastLoadedFile, readLoadResultFile } from '../slicerGui/paths.js';
+import { removeAttachment } from '../services/attachments.js';
+import { stageCachedFileForSlicerGui, readSlicerGuiBusyStatus, listSeatWork } from '../slicerGui/stageFile.js';
+import { buildSlicerGuiViewerPath, writeLastLoadedFile, readLoadResultFile, readSceneState } from '../slicerGui/paths.js';
 import {
     ensureSlicerGuiSession,
     touchSlicerGuiSessionHeartbeat,
@@ -69,23 +70,6 @@ function parseOptionalSeatId(raw) {
     return n;
 }
 
-
-/**
- * Delete an attachment's stored file, then its record. If the file can't be deleted the record
- * stays, so it's still listed and can be deleted again, rather than left on disk unseen.
- * @returns {Promise<boolean>} whether it's gone
- */
-async function removeAttachment(payload, att) {
-    try {
-        await storage.delete(att.storage_key);
-    } catch (err) {
-        console.error(`[cases] couldn't delete the stored file of attachment ${att.id}:`, err?.code || err?.message);
-        return false;
-    }
-    await payload.delete({ collection: 'attachments', id: att.id });
-    return true;
-}
-
 export default function casesRoutes(app) {
     const auth = [authenticateToken, requirePayload];
 
@@ -96,7 +80,12 @@ export default function casesRoutes(app) {
     app.get('/api/cases/full-slicer-status', authenticateToken, asyncHandler(async (req, res) => {
         const seatId = parseOptionalSeatId(req.query?.seatId) || 1;
         const userId = String(req.user.id);
-        const status = readSlicerGuiBusyStatus(userId, seatId);
+        const status = {
+            ...readSlicerGuiBusyStatus(userId, seatId),
+            // What closing the viewer could lose (the page asks first), and Save Data chosen in Slicer.
+            ...readSceneState(userId, seatId),
+            seatWork: listSeatWork(userId, seatId),
+        };
         if (!status.busy) {
             const loadResult = readLoadResultFile(userId, seatId);
             return res.json({ ...status, loadResult: loadResult || null });

@@ -27,7 +27,8 @@ import './pages/cases-page.js';
 import './pages/workflows-page.js';
 import './pages/home-page.js';
 import {
-  installViewerActivityListeners
+  installViewerActivityListeners,
+  setViewerIdleMs
 } from './utils/viewerActivity.js';
 import {
   hydrateUserPreferencesFromUser,
@@ -54,6 +55,7 @@ function userDisplayName(user) {
 
 /** Views whose page may hold unsaved work, and its element (which has confirmLeave()). */
 const GUARDED_VIEW_PAGES = Object.freeze({
+  [APP_VIEWS.CASES]: 'cases-page',
   [APP_VIEWS.SETTINGS]: 'user-settings-page',
   [APP_VIEWS.WORKFLOWS]: 'workflows-page',
 });
@@ -67,6 +69,12 @@ const PLAIN_MENU_VIEWS = Object.freeze({
 });
 
 const MINUTE_MS = 60 * 1000;
+/**
+ * Full Slicer's idle close comes this long before the session's idle sign-out (whose clock can
+ * run up to a minute ahead, as use is reported once a minute), so its save of unsaved changes
+ * is made while still signed in.
+ */
+const VIEWER_IDLE_LEAD_MS = 2 * MINUTE_MS;
 /** How long the full procedure-mode banner stays before shrinking to a tab. */
 const PROCEDURE_BANNER_AUTO_COLLAPSE_MS = 10 * 1000;
 /** If focus was in the banner then, it shrinks this long after focus leaves instead. */
@@ -177,7 +185,7 @@ export class SlicerApp extends LitElement {
 
   /**
    * True if leaving the current view is allowed: asks its page (confirmLeave) when it is one that
-   * can hold unsaved work — Settings or a workflow form.
+   * can hold unsaved work — Settings, a workflow form, or Full Slicer on a case.
    */
   confirmLeaveCurrentView() {
     const tag = GUARDED_VIEW_PAGES[this.currentView];
@@ -400,10 +408,9 @@ export class SlicerApp extends LitElement {
     this._stopSessionGuards();
     installAuthFetch({ onProcedureModeEnded: () => this._handleProcedureModeEnded() });
     setReauthHandler((reason) => this._promptReauth(reason));
-    startActivityTracking({
-      idleMinutes: this._sessionInfo?.idleMinutes || 30,
-      onIdle: () => this._handleIdle(),
-    });
+    const idleMinutes = this._sessionInfo?.idleMinutes || 30;
+    startActivityTracking({ idleMinutes, onIdle: () => this._handleIdle() });
+    setViewerIdleMs(Math.max(MINUTE_MS, idleMinutes * MINUTE_MS - VIEWER_IDLE_LEAD_MS));
     setIdleExempt(Boolean(getSessionState().procedureMode?.active));
   }
 

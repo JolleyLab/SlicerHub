@@ -1,4 +1,4 @@
-"""Poll for staged open requests and load in the running Slicer process."""
+"""Poll for staged open and save requests from the backend in the running Slicer process."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ import traceback
 import zipfile
 
 import slicer
-from qt import QTimer
+from qt import QAction, QTimer
 
 REQUEST_FILE = "/home/slicer/data/.open-request.json"
 BUSY_FILE = "/home/slicer/data/.slicer-busy"
@@ -20,6 +20,12 @@ READY_FILE = "/home/slicer/data/.slicer-ready"
 LAST_LOADED_FILE = "/home/slicer/data/.last-loaded.json"
 SCENE_LOADED_FILE = "/home/slicer/data/.scene-loaded.json"
 LOAD_RESULT_FILE = "/home/slicer/data/.load-result.json"
+# Requests from the backend (slicerGui/seatRequests.js): .<action>-request.json is answered in
+# .<action>-result.json. A save writes the scene to .save-<requestId>.mrb.
+SEAT_REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+# Whether the scene changed since it was loaded or saved, and Save Data asks (backend paths.js readSceneState).
+SCENE_STATE_FILE = "/home/slicer/data/.scene-state.json"
+SCENE_STATE_EVERY_S = 1.0
 LOG_FILE = "/home/slicer/data/slicer-session.log"
 POLL_MS = 250
 MAX_LOAD_ATTEMPTS = 30
@@ -45,6 +51,14 @@ _viewer_mode_simplified: bool | None = None
 _ready_timer = None
 _ready_announced = False
 _last_load_error = ""
+_scene_modified_reported: bool | None = None
+# Times Slicer's own Save Data was chosen (ask_page_to_save), as last written to SCENE_STATE_FILE.
+_save_asks = 0
+_save_asks_reported = 0
+_save_action_taken = False
+# The scene's change time when last loaded or saved (vtkMRMLScene can't reset its own).
+_scene_baseline_mtime = 0
+_scene_state_checked_at = 0.0
 
 
 def log(message: str) -> None:
@@ -55,6 +69,21 @@ def log(message: str) -> None:
             handle.write(line + "\n")
     except OSError:
         pass
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def write_marker(path: str, data: dict) -> bool:
+    """Write a small JSON file for the backend to read. False (and logged) if it couldn't."""
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data))
+        return True
+    except OSError as exc:
+        log(f"[slicer_session] Could not write {os.path.basename(path)}: {exc}")
+        return False
 
 
 def read_request() -> dict | None:
@@ -197,6 +226,40 @@ def set_selection_volume_id(selection, volume_id: str) -> None:
             setter(volume_id)
         except Exception:
             pass
+
+
+def is_image_volume(node) -> bool:
+    """A greyscale image: not a label map, nor colour (scene-view screenshots are vector volumes)."""
+    return bool(node) and node.IsA("vtkMRMLScalarVolumeNode") and not (
+        node.IsA("vtkMRMLLabelMapVolumeNode") or node.IsA("vtkMRMLVectorVolumeNode"))
+
+
+def main_image_volume():
+    """The image a scene is about: a sequence's (e.g. 4D echo), else the active volume, else the first."""
+    for browser in iter_nodes("vtkMRMLSequenceBrowserNode"):
+        sequence = browser.GetMasterSequenceNode()
+        proxy = browser.GetProxyNode(sequence) if sequence else None
+        if is_image_volume(proxy):
+            return proxy
+    selection = slicer.app.applicationLogic().GetSelectionNode()
+    active = slicer.mrmlScene.GetNodeByID(selection_volume_id(selection) or "")
+    if is_image_volume(active):
+        return active
+    return next((node for node in iter_nodes("vtkMRMLScalarVolumeNode") if is_image_volume(node)), None)
+
+
+def show_image_if_none() -> None:
+    """A scene saved with no image in any slice view gets its main image, keeping the saved fields of view."""
+    try:
+        composites = iter_nodes("vtkMRMLSliceCompositeNode")
+        if any(c.GetBackgroundVolumeID() or c.GetForegroundVolumeID() for c in composites):
+            return
+        volume = main_image_volume()
+        if volume:
+            slicer.util.setSliceViewerLayers(background=volume, fit=False)
+            log(f"[slicer_session] No image in the slice views; showing {volume.GetName()}")
+    except Exception as exc:
+        log(f"[slicer_session] Could not fill in the slice views' image: {exc}")
 
 
 def refresh_slice_views(*, fit: bool = True) -> None:
@@ -1235,17 +1298,13 @@ def build_cleaned_mrb(path: str) -> str | None:
 
 
 def write_load_result(success: bool, payload: dict | None = None, error: str = "") -> None:
-    try:
-        with open(LOAD_RESULT_FILE, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "success": success is True,
-                "fileId": payload.get("fileId") if payload else None,
-                "path": (payload or {}).get("containerPath"),
-                "error": error or None,
-                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }))
-    except OSError as exc:
-        log(f"[slicer_session] Could not write load result: {exc}")
+    write_marker(LOAD_RESULT_FILE, {
+        "success": success is True,
+        "fileId": payload.get("fileId") if payload else None,
+        "path": (payload or {}).get("containerPath"),
+        "error": error or None,
+        "updatedAt": now_iso(),
+    })
 
 
 def persist_scene_loaded(payload: dict) -> None:
@@ -1255,7 +1314,7 @@ def persist_scene_loaded(payload: dict) -> None:
         "fileName": payload.get("fileName") or payload.get("stagedName"),
         "useSimplifiedViewer": payload.get("useSimplifiedViewer") is True,
         "sceneLoaded": True,
-        "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "updatedAt": now_iso(),
     })
     # Prefer a slicer-owned marker. Backend often creates .last-loaded.json as root,
     # which this process cannot overwrite (EACCES) on Docker Desktop binds.
@@ -1287,8 +1346,6 @@ def load_mrb_scene(path: str) -> bool:
     cleaned_path = None
     try:
         log(f"[slicer_session] loadScene: {os.path.basename(path)}")
-        slicer.mrmlScene.Clear(0)
-        slicer.app.processEvents()
         try:
             ok = bool(slicer.util.loadScene(path))
         except Exception as exc:
@@ -1332,6 +1389,30 @@ def load_mrb_scene(path: str) -> bool:
                 shutil.rmtree(os.path.dirname(cleaned_path), ignore_errors=True)
             except Exception:
                 pass
+
+
+def clear_scene_for_load():
+    """Each open replaces the scene: a warm seat would otherwise add the file to the last one.
+    A module left open keeps the replaced scene's nodes (reloaded ones reuse their IDs, so it
+    doesn't notice; Segmentations then edits a removed segmentation), so park on Data while the
+    scene is replaced. Returns the module to go back to, if any."""
+    module = slicer.util.selectedModule()
+    parked = module if module and module != "Data" else None
+    if parked:
+        slicer.util.selectModule("Data")
+    slicer.mrmlScene.Clear(0)
+    slicer.app.processEvents()
+    return parked
+
+
+def return_to_module(module) -> None:
+    """Entering the module again picks up the new scene's nodes."""
+    if not module:
+        return
+    try:
+        slicer.util.selectModule(module)
+    except Exception as exc:
+        log(f"[slicer_session] Could not return to {module}: {exc}")
 
 
 def _load_mimics_project(path: str) -> bool:
@@ -1392,6 +1473,7 @@ def load_staged_file(path: str, defer_view_refresh: bool = False) -> bool:
         _last_load_error = "staged file missing"
         return False
 
+    parked_module = clear_scene_for_load()
     nodes_before = slicer.mrmlScene.GetNumberOfNodes()
     data_before = count_data_nodes()
     lower = path.lower()
@@ -1413,6 +1495,8 @@ def load_staged_file(path: str, defer_view_refresh: bool = False) -> bool:
         log(f"[slicer_session] Load exception: {exc}")
         log(traceback.format_exc())
         return False
+    finally:
+        return_to_module(parked_module)
 
     slicer.app.processEvents()
 
@@ -1458,15 +1542,7 @@ def rewrite_open_request(payload: dict) -> None:
 
 
 def set_busy(message: str = "loading") -> None:
-    try:
-        with open(BUSY_FILE, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "busy": True,
-                "message": message,
-                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }))
-    except OSError as exc:
-        log(f"[slicer_session] Could not write busy file: {exc}")
+    write_marker(BUSY_FILE, {"busy": True, "message": message, "updatedAt": now_iso()})
 
 
 def clear_busy() -> None:
@@ -1485,17 +1561,9 @@ def clear_ready() -> None:
 
 def mark_ready() -> None:
     global _ready_announced
-    try:
-        with open(READY_FILE, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "ready": True,
-                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }))
-        if not _ready_announced:
-            log("[slicer_session] Ready for open requests")
-            _ready_announced = True
-    except OSError as exc:
-        log(f"[slicer_session] Could not write ready file: {exc}")
+    if write_marker(READY_FILE, {"ready": True, "updatedAt": now_iso()}) and not _ready_announced:
+        log("[slicer_session] Ready for open requests")
+        _ready_announced = True
 
 
 _window_synced_on_startup = False
@@ -1509,6 +1577,7 @@ def maintain_ready_marker() -> None:
         if not _window_synced_on_startup:
             _window_synced_on_startup = True
             QTimer.singleShot(800, run_window_size_sync)
+        take_over_save_action()
         QTimer.singleShot(2000, maintain_ready_marker)
     else:
         QTimer.singleShot(500, maintain_ready_marker)
@@ -1623,6 +1692,7 @@ def poll_open_requests() -> None:
                 write_load_result(True, payload)
             except Exception as exc:
                 log(f"[slicer_session] write_load_result failed: {exc}")
+            mark_scene_unchanged()
             log(f"[slicer_session] Done: {os.path.basename(path)}")
 
             try:
@@ -1632,10 +1702,15 @@ def poll_open_requests() -> None:
                 else:
                     select_start_module(payload.get("startModule"))
                 ensure_scene_layout_ready()
+                show_image_if_none()
                 schedule_view_refresh()
                 schedule_hide_load_overlay(_OVERLAY_HOLD_MS)
                 overlay_shown = False
                 keep_busy_for_overlay = True
+                # Refreshing the views touched display settings (and may have filled in the
+                # image): the scene as shown is what counts as unchanged. Taken just before the
+                # overlay goes, so an edit made as soon as it has gone still counts.
+                QTimer.singleShot(_OVERLAY_HOLD_MS - 100, mark_scene_unchanged)
                 QTimer.singleShot(_OVERLAY_HOLD_MS + 50, clear_busy)
             except Exception as exc:
                 log(f"[slicer_session] Post-load UI adjust failed (scene kept): {exc}")
@@ -1650,6 +1725,7 @@ def poll_open_requests() -> None:
                     pass
                 overlay_shown = False
                 clear_busy()
+                mark_scene_unchanged()
 
             return
 
@@ -1693,17 +1769,207 @@ def poll_open_requests() -> None:
         _busy = False
 
 
+def saved_scene_path(request_id: str) -> str:
+    return f"/home/slicer/data/.save-{request_id}.mrb"
+
+
+def seat_request_file(action: str, kind: str) -> str:
+    return f"/home/slicer/data/.{action}-{kind}.json"
+
+
+def claim_seat_request(action: str) -> str:
+    """Read and remove a request; its id, or "" if it's malformed."""
+    path = seat_request_file(action, "request")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            request_id = str(json.load(handle).get("requestId") or "")
+    except (OSError, ValueError, AttributeError) as exc:
+        log(f"[slicer_session] Invalid {action} request: {exc}")
+        request_id = ""
+    try:
+        os.remove(path)
+    except OSError as exc:
+        log(f"[slicer_session] Could not remove {action} request: {exc}")
+    return request_id if SEAT_REQUEST_ID.match(request_id) else ""
+
+
+def save_scene_to(path: str) -> str:
+    """Write the whole scene as an MRB at path. Returns an error message, "" on success."""
+    try:
+        if os.path.lexists(path):
+            os.remove(path)
+        log(f"[slicer_session] saveScene: {os.path.basename(path)}")
+        if not slicer.util.saveScene(path):
+            return "saveScene failed"
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            return "saveScene wrote no file"
+        return ""
+    except Exception as exc:
+        log(f"[slicer_session] saveScene crashed: {exc}")
+        log(traceback.format_exc())
+        return str(exc) or "saveScene failed"
+
+
+def save_request(request_id: str) -> str:
+    """Write the open scene for the backend to add to the case."""
+    error = save_scene_to(saved_scene_path(request_id))
+    if not error:
+        mark_scene_unchanged()
+    return error
+
+
+def reset_request(_request_id: str) -> str:
+    """Discard the open scene: the seat stays warm, empty (the backend empties its folder once this succeeds)."""
+    try:
+        slicer.mrmlScene.Clear(0)
+        mark_scene_unchanged()
+        return ""
+    except Exception as exc:
+        log(f"[slicer_session] Scene reset crashed: {exc}")
+        return str(exc) or "reset failed"
+
+
+SEAT_REQUESTS = (("save", save_request), ("reset", reset_request))
+
+
+def poll_seat_requests() -> None:
+    """Answer a save or reset request from the backend, one at a time."""
+    global _busy
+    if _busy or not ui_ready():
+        return
+    for action, handle in SEAT_REQUESTS:
+        if not os.path.isfile(seat_request_file(action, "request")):
+            continue
+        # Claim first: saving may process events, and so re-enter this poller.
+        request_id = claim_seat_request(action)
+        if not request_id:
+            continue
+        _busy = True
+        try:
+            error = handle(request_id)
+        finally:
+            _busy = False
+        write_marker(seat_request_file(action, "result"), {
+            "requestId": request_id,
+            "success": not error,
+            "error": error or None,
+            "updatedAt": now_iso(),
+        })
+        log(f"[slicer_session] {action.capitalize()} {'failed: ' + error if error else 'done'}")
+        return
+
+
+def scene_content_mtime() -> int:
+    """Newest change to the scene's data: nodes added or removed, data nodes, their display
+    settings, segments and markup points. Browsing (scrolling, rotating, choosing what a view
+    shows, stepping through a sequence's frames) leaves it alone. Slicer's own "modified since
+    read" flags can't be used: built-in nodes such as colour tables stay flagged even straight
+    after a save or load."""
+    times = [slicer.mrmlScene.GetMTime()]
+    browsers = iter_nodes("vtkMRMLSequenceBrowserNode")
+    for node in iter_nodes("vtkMRMLStorableNode"):
+        # A sequence's proxy shows its current frame, changing with each step; the sequence itself is counted.
+        if node.GetSingletonTag() or any(b.IsProxyNodeID(node.GetID()) for b in browsers):
+            continue
+        times.append(node.GetMTime())
+        if not node.IsA("vtkMRMLDisplayableNode"):
+            continue  # e.g. a sequence: storable, but nothing to display
+        for i in range(node.GetNumberOfDisplayNodes()):
+            display = node.GetNthDisplayNode(i)
+            if display:
+                times.append(display.GetMTime())
+        if node.IsA("vtkMRMLSegmentationNode") and node.GetSegmentation():
+            segmentation = node.GetSegmentation()
+            times.append(segmentation.GetMTime())
+            times += [segmentation.GetNthSegment(i).GetMTime() for i in range(segmentation.GetNumberOfSegments())]
+        if node.IsA("vtkMRMLMarkupsNode") and node.GetCurve() and node.GetCurve().GetPoints():
+            times.append(node.GetCurve().GetPoints().GetMTime())
+    return max(times)
+
+
+def scene_modified() -> bool:
+    """The scene's data changed since it was loaded or last saved."""
+    try:
+        return scene_content_mtime() > _scene_baseline_mtime
+    except Exception as exc:
+        log(f"[slicer_session] Could not tell whether the scene changed: {exc}")
+        return True  # unknown: better to ask before work is lost
+
+
+def report_scene_state(force: bool = False) -> None:
+    global _scene_modified_reported, _save_asks_reported
+    modified = scene_modified()
+    if force or modified != _scene_modified_reported or _save_asks != _save_asks_reported:
+        state = {"modified": modified, "saveAsks": _save_asks, "updatedAt": now_iso()}
+        if write_marker(SCENE_STATE_FILE, state):
+            _scene_modified_reported, _save_asks_reported = modified, _save_asks
+
+
+def ask_page_to_save() -> None:
+    """File > Save Data (Ctrl+S, the toolbar's Save). Slicer's own save writes only inside the
+    seat, which isn't kept and can't be downloaded, so the page's Save (to the case) is asked for
+    instead: it acts on each new count in SCENE_STATE_FILE."""
+    global _save_asks
+    _save_asks += 1
+    log("[slicer_session] Save Data chosen: asking the page to save to the case")
+    report_scene_state(force=True)
+
+
+def take_over_save_action() -> None:
+    """Point Slicer's Save Data (menu, shortcut and toolbar share one action) at ask_page_to_save."""
+    global _save_action_taken
+    if _save_action_taken:
+        return
+    try:
+        action = slicer.util.mainWindow().findChild(QAction, "FileSaveSceneAction")
+        if action is None:
+            return
+        action.triggered.disconnect()
+        action.connect("triggered()", ask_page_to_save)
+        _save_action_taken = True
+        log("[slicer_session] Save Data now saves to the case, through the page")
+    except Exception as exc:
+        _save_action_taken = True  # tried: not again every 2 s
+        log(f"[slicer_session] Could not take over Save Data: {exc}")
+
+
+def mark_scene_unchanged() -> None:
+    """What was just loaded or saved is the baseline that scene_modified compares with."""
+    global _scene_baseline_mtime
+    try:
+        _scene_baseline_mtime = scene_content_mtime()
+    except Exception as exc:
+        log(f"[slicer_session] Could not reset the scene's modified state: {exc}")
+    report_scene_state(force=True)
+
+
+def poll_scene_state() -> None:
+    """Keep SCENE_STATE_FILE current, at most once a second, and not while loading or saving."""
+    global _scene_state_checked_at
+    now = time.monotonic()
+    if _busy or now - _scene_state_checked_at < SCENE_STATE_EVERY_S or not ui_ready():
+        return
+    _scene_state_checked_at = now
+    report_scene_state()
+
+
 def start_polling() -> None:
     global _poll_timer
     enable_developer_mode()
     clear_busy()
     clear_ready()
     try:
+        os.remove(SCENE_STATE_FILE)  # from an earlier run of this seat
+    except OSError:
+        pass
+    try:
         ensure_slicerheart_layouts()
     except Exception as exc:
         log(f"[slicer_session] SlicerHeart layout registration failed: {exc}")
     _poll_timer = QTimer()
     _poll_timer.timeout.connect(poll_open_requests)
+    _poll_timer.timeout.connect(poll_seat_requests)
+    _poll_timer.timeout.connect(poll_scene_state)
     _poll_timer.start(POLL_MS)
     QTimer.singleShot(500, maintain_ready_marker)
     QTimer.singleShot(500, poll_open_requests)
